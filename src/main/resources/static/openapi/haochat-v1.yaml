@@ -1,0 +1,140 @@
+openapi: 3.1.0
+info:
+  title: HaoChat Enterprise API
+  version: 1.0.0
+  description: HaoChat 企业即时通讯与协作 API 的版本化入口契约。
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Identity
+  - name: Messaging
+  - name: Groups
+  - name: Files
+  - name: Approvals
+  - name: Attendance
+  - name: Governance
+paths:
+  /identity/login:
+    post:
+      tags: [Identity]
+      security: []
+      summary: 账号登录
+      responses:
+        '200': {description: 登录成功}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /identity/refresh:
+    post:
+      tags: [Identity]
+      security: []
+      summary: 刷新访问令牌
+      responses:
+        '200': {description: 刷新成功}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /identity/me:
+    get:
+      tags: [Identity]
+      summary: 当前用户与设备
+      responses:
+        '200': {description: 当前身份}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /messaging/conversations:
+    get:
+      tags: [Messaging]
+      summary: 单聊会话列表
+      responses:
+        '200': {description: 会话列表}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    post:
+      tags: [Messaging]
+      summary: 创建或取得单聊会话
+      responses:
+        '200': {description: 会话}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups:
+    get:
+      tags: [Groups]
+      summary: 群聊列表
+      responses:
+        '200': {description: 群聊列表}
+    post:
+      tags: [Groups]
+      summary: 创建群聊
+      responses:
+        '201': {description: 群聊已创建}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /files:
+    get:
+      tags: [Files]
+      summary: 可访问文件列表
+      responses:
+        '200': {description: 文件列表}
+    post:
+      tags: [Files]
+      summary: 上传文件
+      responses:
+        '201': {description: 文件已上传}
+        '413': {description: 文件过大}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /approvals/instances:
+    get:
+      tags: [Approvals]
+      summary: 审批实例列表
+      responses:
+        '200': {description: 审批实例}
+    post:
+      tags: [Approvals]
+      summary: 发起审批
+      responses:
+        '201': {description: 审批已发起}
+  /attendance/today:
+    get:
+      tags: [Attendance]
+      summary: 今日考勤状态
+      responses:
+        '200': {description: 今日考勤}
+  /admin/access:
+    get:
+      tags: [Governance]
+      summary: 当前治理后台访问范围
+      responses:
+        '200': {description: 治理权限}
+        '403': {$ref: '#/components/responses/Forbidden'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message, timestamp, violations]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        requestId: {type: [string, 'null']}
+        timestamp: {type: string, format: date-time}
+        violations: {type: array, items: {type: object}}
+  responses:
+    BadRequest:
+      description: 请求格式或参数错误
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/ApiError'}}
+    Unauthorized:
+      description: 未登录或令牌无效
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/ApiError'}}
+    Forbidden:
+      description: 已登录但无此动作或资源权限
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/ApiError'}}
+    RateLimited:
+      description: 请求频率超过限制
+      headers:
+        Retry-After: {schema: {type: integer}}
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/ApiError'}}

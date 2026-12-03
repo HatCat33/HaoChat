@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: haochat-server
+  datasource:
+    url: ${HAOCHAT_DB_URL:jdbc:postgresql://localhost:5432/haochat}
+    username: ${HAOCHAT_DB_USERNAME:haochat}
+    password: ${HAOCHAT_DB_PASSWORD:local-haochat-password}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 1
+      connection-timeout: 5000
+  data:
+    redis:
+      host: ${HAOCHAT_REDIS_HOST:localhost}
+      port: ${HAOCHAT_REDIS_PORT:6379}
+      timeout: 2s
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    default-property-inclusion: non_null
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
+
+server:
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    redis:
+      enabled: true
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} level=%-5level service=${spring.application.name} requestId=%X{requestId:-none} logger=%logger{36} message=%msg%n"
+
+haochat:
+  security:
+    rate-limit:
+      enabled: ${HAOCHAT_RATE_LIMIT_ENABLED:true}
+      backend: ${HAOCHAT_RATE_LIMIT_BACKEND:redis}
+  retention:
+    cron: ${HAOCHAT_RETENTION_CRON:0 30 2 * * *}
+    zone: ${HAOCHAT_RETENTION_ZONE:Asia/Shanghai}
+  identity:
+    bootstrap-token: ${HAOCHAT_BOOTSTRAP_TOKEN:}
+    local-review-device-code-enabled: ${HAOCHAT_LOCAL_REVIEW_DEVICE_CODE_ENABLED:false}

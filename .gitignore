@@ -1,0 +1,45 @@
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Build outputs and dependencies
+node_modules/
+dist/
+build/
+coverage/
+target/
+bin/
+obj/
+.dart_tool/
+.flutter-plugins*
+
+# Local logs and temporary files
+*.log
+tmp/
+temp/
+.tools/
+
+# Local automation runtime state
+target/automation/
+target/user-review/
+
+# WorkBuddy generated scan artifacts
+.codebuddy/security-scan/reports/
+.codebuddy/security-scan/cache/
+.workbuddy/memory/
+
+# JVM crash and diagnostic dumps
+hs_err_pid*
+replay_pid*
+*.hprof

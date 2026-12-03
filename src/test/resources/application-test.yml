@@ -1,0 +1,10 @@
+spring:
+  data:
+    redis:
+      repositories:
+        enabled: false
+haochat:
+  security:
+    rate-limit:
+      enabled: false
+      backend: memory

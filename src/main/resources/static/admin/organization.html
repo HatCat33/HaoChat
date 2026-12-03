@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HaoChat 企业组织管理</title>
+    <style>
+        :root { color-scheme: light; font-family: Inter, "Microsoft YaHei", sans-serif; background: #f4f7fb; color: #172033; }
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        header { background: #123b67; color: #fff; padding: 22px 32px; }
+        header h1 { margin: 0 0 6px; font-size: 24px; }
+        header p { margin: 0; color: #d6e7f7; }
+        main { max-width: 1180px; margin: 24px auto; padding: 0 20px 40px; display: grid; gap: 18px; }
+        .card { background: #fff; border: 1px solid #dce5ef; border-radius: 12px; padding: 20px; box-shadow: 0 5px 18px rgba(25,55,85,.06); }
+        .login { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end; }
+        label { display: grid; gap: 6px; font-weight: 600; }
+        input, select, button { font: inherit; min-height: 40px; border-radius: 7px; border: 1px solid #b9c8d8; padding: 8px 11px; }
+        button { border: 0; background: #1769aa; color: #fff; cursor: pointer; font-weight: 650; }
+        button.secondary { background: #e8f0f7; color: #17466f; }
+        .grid { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(440px, 1.4fr); gap: 18px; }
+        .toolbar { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+        .toolbar input { flex: 1; min-width: 180px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 10px; border-bottom: 1px solid #e6edf4; text-align: left; }
+        th { color: #526274; font-size: 13px; }
+        .tree-row { display: flex; justify-content: space-between; gap: 8px; padding: 10px; border-bottom: 1px solid #e6edf4; }
+        .muted { color: #68798a; }
+        .error { color: #a42525; white-space: pre-wrap; }
+        .hidden { display: none; }
+        @media (max-width: 800px) { .grid, .login { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+<header><h1>HaoChat 企业组织管理</h1><p>部门、岗位和成员目录的最小管理入口</p></header>
+<main>
+    <section class="card login">
+        <label>访问令牌<input id="token" type="password" placeholder="登录接口返回的 accessToken"></label>
+        <button id="connect">加载企业数据</button>
+    </section>
+    <p id="message" class="error hidden"></p>
+    <section id="content" class="grid hidden">
+        <div class="card">
+            <h2>组织架构</h2>
+            <div class="toolbar"><input id="departmentName" placeholder="新部门名称"><button id="addDepartment">新增顶级部门</button></div>
+            <div id="departments"></div>
+            <h2>岗位</h2>
+            <div class="toolbar"><input id="positionName" placeholder="新岗位名称"><button id="addPosition">新增岗位</button></div>
+            <div id="positions"></div>
+        </div>
+        <div class="card">
+            <h2>成员目录</h2>
+            <div class="toolbar"><input id="keyword" placeholder="姓名、账号、工号、手机号或邮箱"><button id="search">搜索</button><button id="clear" class="secondary">清空</button></div>
+            <table><thead><tr><th>成员</th><th>工号</th><th>手机号</th><th>邮箱</th></tr></thead><tbody id="members"></tbody></table>
+            <p class="muted">手机号和邮箱按服务端权限返回；无权查看时页面不会获得这些字段。</p>
+        </div>
+    </section>
+</main>
+<script>
+    const state = { token: "" };
+    const message = document.querySelector("#message");
+    function headers() { return {"Authorization": `Bearer ${state.token}`, "Content-Type": "application/json"}; }
+    async function api(path, options = {}) {
+        const response = await fetch(path, {...options, headers: {...headers(), ...(options.headers || {})}});
+        if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `请求失败 ${response.status}`); }
+        return response.status === 204 ? null : response.json();
+    }
+    function showError(error) { message.textContent = error.message; message.classList.remove("hidden"); }
+    function clearError() { message.classList.add("hidden"); }
+    function escapeHtml(value) { return String(value).replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]); }
+    async function loadAll() {
+        clearError();
+        const [departments, positions, members] = await Promise.all([
+            api("/api/v1/organization/departments"), api("/api/v1/organization/positions"), api("/api/v1/organization/directory")
+        ]);
+        document.querySelector("#departments").innerHTML = departments.map(item => `<div class="tree-row"><span>${escapeHtml(item.name)}</span><small>${item.parentId ? "子部门" : "顶级部门"}</small></div>`).join("") || "<p class=muted>暂无部门</p>";
+        document.querySelector("#positions").innerHTML = positions.map(item => `<div class="tree-row"><span>${escapeHtml(item.name)}</span></div>`).join("") || "<p class=muted>暂无岗位</p>";
+        renderMembers(members);
+        document.querySelector("#content").classList.remove("hidden");
+    }
+    function renderMembers(members) {
+        document.querySelector("#members").innerHTML = members.map(item => `<tr><td>${escapeHtml(item.displayName)}<br><small class="muted">${escapeHtml(item.username)}</small></td><td>${escapeHtml(item.employeeNo || "—")}</td><td>${escapeHtml(item.phone || "无权查看")}</td><td>${escapeHtml(item.email || "无权查看")}</td></tr>`).join("");
+    }
+    document.querySelector("#connect").onclick = async () => { state.token = document.querySelector("#token").value.trim(); try { await loadAll(); } catch (error) { showError(error); } };
+    document.querySelector("#addDepartment").onclick = async () => { try { await api("/api/v1/organization/departments", {method:"POST", body:JSON.stringify({name:document.querySelector("#departmentName").value, sortOrder:0})}); document.querySelector("#departmentName").value=""; await loadAll(); } catch(error) { showError(error); } };
+    document.querySelector("#addPosition").onclick = async () => { try { await api("/api/v1/organization/positions", {method:"POST", body:JSON.stringify({name:document.querySelector("#positionName").value})}); document.querySelector("#positionName").value=""; await loadAll(); } catch(error) { showError(error); } };
+    document.querySelector("#search").onclick = async () => { try { clearError(); renderMembers(await api(`/api/v1/organization/directory?keyword=${encodeURIComponent(document.querySelector("#keyword").value)}`)); } catch(error) { showError(error); } };
+    document.querySelector("#clear").onclick = async () => { document.querySelector("#keyword").value=""; try { renderMembers(await api("/api/v1/organization/directory")); } catch(error) { showError(error); } };
+</script>
+</body>
+</html>

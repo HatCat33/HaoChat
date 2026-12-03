@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "configuredAt": "2026-11-25T00:00:00+08:00",
+  "gate_mode": "warn",
+  "auto_scan": {
+    "enabled": false,
+    "scan_level": "light",
+    "blocking": false,
+    "background": false
+  },
+  "knowledge_update": {
+    "enabled": false,
+    "frequency": "weekly",
+    "auto_suggest": false
+  }
+}

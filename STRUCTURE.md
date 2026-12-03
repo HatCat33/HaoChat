@@ -1,0 +1,279 @@
+# HaoChat 项目结构说明
+
+## 1. 文档用途
+
+本文档说明 HaoChat 当前目录、模块职责、依赖边界和后续功能的推荐落点。开发者、Codex 和 WorkBuddy 在新增模块或调整目录前应先阅读本文档。
+
+项目当前采用 Java 21、Spring Boot、Maven Wrapper、PostgreSQL、Redis 和 Flyway，架构形态为模块化单体。业务边界成熟并达到独立扩容条件后再拆分服务，不在早期按功能数量机械拆微服务。
+
+## 2. 根目录
+
+```text
+F:\HaoChat
+├─ src/                    应用代码、资源和自动化测试
+├─ docs/                   计划、架构、验收、交接和审核资料
+├─ tools/                  自动编排、审核启动和辅助脚本
+├─ .mvn/                   Maven Wrapper 运行文件
+├─ .tools/                 项目本机工具，例如项目自带 JDK 21
+├─ .codebuddy/             WorkBuddy 验收角色配置
+├─ .workbuddy/             WorkBuddy 项目配置
+├─ target/                 构建、测试、运行日志和临时审核产物
+├─ AGENTS.md               Codex 开发与企业级底线
+├─ CODEBUDDY.md            WorkBuddy 独立验收规则
+├─ STRUCTURE.md            本项目结构和模块边界说明
+├─ README.md               项目简介和快速启动入口
+├─ pom.xml                 Maven 依赖、插件和质量规则
+├─ compose.yaml            本地 PostgreSQL 与 Redis
+├─ mvnw / mvnw.cmd         Maven Wrapper
+└─ .env.example            环境变量示例，不存放真实密钥
+```
+
+### 2.1 不应提交或直接维护的目录
+
+- `target/`：构建、测试报告、审核账号和运行日志，可重新生成，不属于源代码。
+- `.idea/`：开发机 IDE 状态，不作为业务事实来源。
+- `.tools/`：本机工具缓存，不作为应用模块。
+- `.git/`：Git 内部数据，不通过脚本或业务代码修改。
+
+## 3. 应用代码
+
+```text
+src
+├─ main
+│  ├─ java/com/haochat
+│  │  ├─ HaoChatApplication.java
+│  │  ├─ identity/
+│  │  ├─ organization/
+│  │  ├─ messaging/
+│  │  ├─ group/
+│  │  ├─ collaboration/
+│  │  ├─ file/
+│  │  ├─ notification/
+│  │  ├─ approval/
+│  │  ├─ attendance/
+│  │  ├─ governance/
+│  │  ├─ security/
+│  │  ├─ shared/
+│  │  └─ system/
+│  └─ resources
+│     ├─ application.yml
+│     ├─ db/migration/
+│     └─ static/
+└─ test
+   └─ java/com/haochat
+      ├─ architecture/
+      ├─ identity/
+      ├─ organization/
+      ├─ messaging/
+      ├─ group/
+      ├─ collaboration/
+      ├─ file/
+      ├─ approval/
+      ├─ attendance/
+      ├─ governance/
+      ├─ migration/
+      └─ shared/
+```
+
+各业务模块当前采用稳定抽象 Service 端口与 `infrastructure` 数据访问实现。Controller 和模块间调用只依赖端口，JDBC 实现反向继承端口并由 Spring 注入；业务包禁止依赖基础设施包。Controller/Service 不包含 JDBC 或 SQL；显式 SQL 仅允许位于模块基础设施和 Flyway。复杂查询保留显式 SQL，以可读性和数据库能力为准，不强制套用通用 ORM。
+
+### 3.1 当前模块
+
+| 包 | 职责 | 当前主要入口 |
+|---|---|---|
+| `com.haochat.identity` | 租户身份、账号、密码登录、访问/刷新令牌、退出、锁定、停用和当前调用人上下文 | `IdentityController`、`IdentityService`、`AuthTokenFilter` |
+| `com.haochat.organization` | 部门、岗位、成员目录、角色、数据范围、组织授权与组织审计 | `OrganizationController`、`OrganizationService`、`OrganizationAuthorizer` |
+| `com.haochat.messaging` | 单聊会话、可靠文本消息、未读已读、离线同步、实时连接票据和 WebSocket 推送 | `DirectMessagingController`、`DirectMessagingService`、`MessagingRealtimeGateway` |
+| `com.haochat.group` | 群生命周期、成员和角色权限、可靠群文本消息、未读已读与离线补偿 | `GroupController`、`GroupService` |
+| `com.haochat.collaboration` | 引用、收藏、编辑留痕、撤回、转发、重要消息确认和统一搜索 | `MessageCollaborationController`、`MessageForwardController` |
+| `com.haochat.file` | 安全文件消息、版本和生命周期，以及查看、预览、下载、编辑、转发、分享、删除、恢复和授权等独立动作权限 | `SecureFileController`、`SecureFileService` |
+| `com.haochat.notification` | 应用内通知、未读状态和消息协作提醒 | `NotificationController`、`NotificationService` |
+| `com.haochat.approval` | 审批定义、版本、实例、待办、会签、转交、加签、退回、撤回、催办、敏感附件和审批轨迹 | `ApprovalController`、`ApprovalService`、`approval.api` |
+| `com.haochat.attendance` | 固定班/排班/弹性班、日历、原始打卡、结果纠正、假期余额、请假/补卡联动和受控报表导出 | `AttendanceController`、`AttendanceService`、`AttendanceWorkflowService`、`AttendanceReportService` |
+| `com.haochat.governance` | 企业管理、平台运营、运维安全的独立权限域；灰度开关、租户状态、审计、风险告警、临时接管和治理角色 | `EnterpriseAdminController`、`PlatformAdminController`、`OperationsAdminController`、`GovernanceService` |
+| `com.haochat.security` | Spring Security 过滤链和跨模块安全装配 | `SecurityConfig` |
+| `com.haochat.shared.api` | 请求 ID、统一错误结构、字段校验错误和全局异常转换 | `RequestIdFilter`、`GlobalExceptionHandler` |
+| `com.haochat.system.api` | 系统级技术探针和基础接口 | `EchoController` |
+
+`HaoChatApplication.java` 是服务端唯一启动入口。当前 Web 页面由 Spring Boot 静态资源提供，没有独立 Node.js 前端工程。
+
+### 3.2 当前页面和实时入口
+
+| 入口 | 位置 | 用途 |
+|---|---|---|
+| `/chat` | `src/main/resources/static/chat/index.html` | 企业成员登录、单聊和群聊内测页面 |
+| `/admin/organization` | `src/main/resources/static/admin/organization.html` | 组织管理技术内测页面 |
+| `/attendance` | `src/main/resources/static/attendance/index.html` | 成员请假、补卡、余额与报表，以及管理员考勤配置和导出工作台 |
+| `/admin/enterprise` | `src/main/resources/static/admin/governance.html` | 当前企业管理入口 |
+| `/admin/platform` | `src/main/resources/static/admin/governance.html` | 跨企业平台运营入口 |
+| `/admin/operations` | `src/main/resources/static/admin/governance.html` | 运维安全、告警和审计入口 |
+| `/ws/chat?ticket=...` | `MessagingWebSocketConfig` | 使用短期一次性票据建立实时消息连接 |
+| `/actuator/health` | Spring Boot Actuator | 健康检查 |
+
+访问令牌不得放入 WebSocket URL。实时连接只使用一次性短期票据；可靠消息以数据库序号和 REST 游标同步为准，WebSocket 不作为唯一数据来源。
+
+## 4. 模块边界
+
+### 4.1 基本规则
+
+1. 模块只通过公开应用服务、公开接口或领域事件协作。
+2. 禁止一个业务模块直接查询或修改另一个业务模块的内部表。
+3. 身份、租户、角色、数据范围和具体动作必须由服务端校验，页面隐藏不是权限控制。
+4. 跨租户对象统一返回不可见或拒绝，不泄露对象是否存在。
+5. 共享模块只放稳定的技术能力，不放某个业务模块的领域规则。
+6. 模块间需要异步解耦时使用明确事件；事件必须包含版本、租户、幂等键和追踪信息。
+7. 外部系统只能通过版本化 API、事件或 Webhook 接入，不直接访问 HaoChat 数据库。
+
+### 4.2 推荐的模块内部结构
+
+模块变大后按下面结构演进；小模块不必为了形式创建空目录：
+
+```text
+feature/
+├─ api/             对其他模块稳定公开的接口和数据类型
+├─ application/     用例编排、事务边界和应用服务
+├─ domain/          实体、值对象、领域规则和领域事件
+├─ infrastructure/  数据库、缓存、对象存储和外部适配实现
+└─ web/             HTTP/WebSocket 控制器和请求响应模型
+```
+
+`api` 不得依赖其他模块的 `internal` 或 `infrastructure`。当前 `ModuleBoundariesTest` 提供基础依赖检查；新增模块时必须同步增强边界测试，而不是只依赖代码评审。
+
+## 5. 数据库与迁移
+
+迁移文件位于 `src/main/resources/db/migration/`，由 Flyway 按版本顺序执行：
+
+| 版本 | 归属 |
+|---|---|
+| `V1__initialize_platform_schema.sql` | 平台基础表 |
+| `V2__tenant_identity_security.sql` | 租户、身份和账号安全 |
+| `V3__organization_rbac.sql` | 组织、角色和数据范围 |
+| `V4__direct_messaging.sql` | 单聊会话、消息、成员游标和实时票据 |
+| `V5__group_messaging.sql` | 群、群成员、群角色、群消息和成员已读游标 |
+| `V6__group_governance_and_conversation_preferences.sql` | 群治理、公告、禁言和会话偏好 |
+| `V7__secure_file_messages.sql` | 安全文件消息、动作权限和访问审计 |
+| `V8__file_lifecycle_and_permissions.sql` | 文件版本、目录、删除恢复、分享和细分权限 |
+| `V9__device_and_account_lifecycle.sql` | 登录设备、风险状态、远程退出和账号生命周期 |
+| `V10__message_collaboration.sql` | 引用、收藏、编辑、撤回、转发、确认、搜索和通知 |
+| `V11__session_visibility_and_audit_context.sql` | 会话可见性与审计上下文 |
+| `V12__approval_definition_and_runtime.sql` 至 `V17__approval_sensitive_attachments.sql` | 审批定义、运行态、轨迹顺序、扩展动作、会签和敏感附件 |
+| `V18__attendance_fixed_shift_groups.sql` 至 `V24__attendance_leave_requests_and_reports.sql` | 班次、考勤组、打卡、日历、排班/弹性班、纠正、请假余额和报表 |
+| `V25__enterprise_governance.sql` | 三类治理后台、功能开关、治理角色、告警和临时接管 |
+| `V26__risk_alert_evidence.sql` | 风险告警证据去重和可追溯关联 |
+| `V27__identity_public_projections.sql` | 身份/租户跨模块稳定只读投影，不暴露密码或令牌字段 |
+
+新增迁移必须使用下一个连续版本，已经执行过的迁移不得修改、重命名或覆盖。生产回滚使用升级前备份和经过演练的恢复流程，不手工篡改 Flyway 历史。
+
+### 5.1 表所有权与公开读取
+
+| 所有者 | 私有表/表族 | 其他模块允许的入口 |
+|---|---|---|
+| `identity` | `users`、`tenants`、会话、设备、邀请、账号交接 | `identity_user_projection`、`identity_tenant_projection`、`IdentityAdministration` |
+| `organization` | `departments`、`department_memberships`、岗位、组织角色和授权 | `OrganizationAuthorizer`、`OrganizationReportingScope` |
+| `collaboration` | `tenant_message_policies`、保留策略运行、协作数据 | `MessagePolicyReader` 与消息协作公开 API |
+| `shared.audit` | `audit_events` | `AuditLogPort`、`AuditQueryPort` |
+| 其他业务模块 | 各自迁移创建的消息、群聊、文件、审批、考勤、治理表族 | 各模块公开 API/端口；不得跨模块直接写表 |
+
+跨模块读取默认通过 Java 端口；身份/租户属于高频基础投影，使用只读数据库视图隔离物理表结构。架构测试会扫描物理表引用，防止后续代码重新跨界。
+
+### 5.2 表或字段变更标准流程
+
+1. 新增下一个 Flyway 迁移，禁止修改已经发布的迁移。
+2. 由表 owner 先提供兼容变化；涉及身份字段时同步维护稳定投影。
+3. 更新 owner 的 Repository/基础设施映射，跨模块调用方保持使用公开端口。
+4. 增加迁移结构、映射、权限、租户隔离和旧数据兼容测试。
+5. 从空库执行全部迁移，并在既有版本数据库演练增量升级。
+6. 全量 `mvnw.cmd verify`，再执行三账号浏览器和受影响工作区回归。
+7. 回滚以升级前备份和恢复演练为准；不可逆数据迁移必须采用扩展—迁移—收缩的多版本步骤。
+
+## 6. 测试结构
+
+| 测试目录 | 覆盖内容 |
+|---|---|
+| `architecture/` | 包依赖和模块边界 |
+| `identity/` | 登录、令牌、锁定、停用和租户隔离 |
+| `organization/` | 组织、RBAC、数据范围、HTTP 与页面 |
+| `messaging/` | 消息幂等、顺序、离线同步、WebSocket 和页面安全 |
+| `group/` | 群生命周期、角色权限、群消息可靠性、HTTP 与实时推送 |
+| `collaboration/` | 消息协作、转发、搜索、通知和审计 |
+| `file/` | 文件动作权限、版本、生命周期、跨租户和安全访问 |
+| `approval/` | 审批定义、运行态、扩展动作、附件权限和业务联动 |
+| `attendance/` | 班次、日历、打卡、纠正、请假/补卡、报表和导出 |
+| `governance/` | 三类后台权限、开关、租户状态、角色管理、风险告警和审计 |
+| `migration/` | 全新数据库的 Flyway 迁移 |
+| `security/` | API 默认认证、身份上下文、限流及安全响应头反向测试 |
+| `shared/api/` | 请求 ID、错误结构和 HTTP 边界 |
+
+业务功能至少应覆盖正常流程、无权限、跨租户、非法输入和关键失败场景。数据库、并发或网络行为优先使用集成测试验证；完整交付前统一运行：
+
+```powershell
+.\mvnw.cmd verify
+```
+
+项目要求 Java 21。手工运行前应按 `docs/HAOCHAT_RUN_GUIDE.md` 设置项目自带 JDK，或使用审核启动脚本。
+
+## 7. 文档与交付资料
+
+| 位置 | 权责 |
+|---|---|
+| `docs/PROJECT_PLAN_M1.md` | 当前执行计划；与需求目录的用户查看版保持完全一致 |
+| `docs/architecture/` | 已接受的架构决策 |
+| `docs/acceptance/` | 开发前确定的可验证验收条件 |
+| `docs/handoffs/` | Codex 完成开发后生成的交接单 |
+| `docs/reports/` | WorkBuddy 独立验收报告；Codex 不修改历史结论 |
+| `docs/user-reviews/` | 用户审核记录；已有记录不得修改或删除 |
+| `docs/SESSION_HANDOFF.md` | 最新会话状态和下一步，只保留一份最新交接 |
+| `docs/HAOCHAT_RUN_GUIDE.md` | 项目启动、停止、日志和 IDEA 操作 |
+| `docs/HAOCHAT_AUTOMATION_AND_USER_REVIEW.md` | Codex、WorkBuddy 和用户审核编排 |
+
+需求事实来源位于：
+
+```text
+C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件
+```
+
+原始需求文件和图片只读保留。最新版需求工作簿是业务范围依据；项目计划变更时必须同步更新两个位置的计划文件并校验 SHA-256 一致。
+
+## 8. 工具目录
+
+```text
+tools
+├─ automation/
+│  ├─ Register-HaoChatCodexTasks.ps1   注册/更新 Windows 定时任务
+│  ├─ Invoke-HaoChatCodex.ps1          无人值守调用 Codex
+│  └─ codex-orchestrator-prompt.md      自动编排状态机和交付容量规则
+└─ review/
+   ├─ Start-HaoChatReview.ps1           测试、构建并启动审核环境
+   ├─ Stop-HaoChatReview.ps1            停止审核环境
+   ├─ Set-HaoChatUserReview.ps1         记录用户通过/返工/调整
+   └─ Verify-HaoChatThreeAccountBrowser.mjs  三账号真实 Chrome 与手机宽度主流程验收
+└─ quality/
+   └─ Invoke-DependencyAudit.ps1       联网执行依赖漏洞审计并保留证据
+```
+
+脚本不得写入真实生产密钥。审核脚本生成的随机体验账号只保存在 `target/user-review/`，不得提交或对外发送。
+
+## 9. 已落地边界与后续模块落点
+
+文件、通知、审批、考勤和治理模块已经落地，职责以第 3 节当前模块为准。后续尚未开始的模块只有在进入对应范围时才创建目录，不提前生成空壳：
+
+| 推荐包 | 功能边界 |
+|---|---|
+| `com.haochat.rtc` | 通话信令、会议领域模型和供应商中立适配层 |
+| `com.haochat.integration` | 版本化 API、Webhook、机器人、签名、重试和死信 |
+
+`group` 通过 `messaging.api.RealtimePublisher` 使用实时发布能力，不依赖 WebSocket 实现；群成员资格、角色和群消息表由 `group` 自己维护，两者不能互相直接修改内部表。
+
+文件权限必须把查看元数据、预览、下载、编辑、上传版本、重命名、移动、复制、站内转发、外部分享、删除、恢复、彻底删除和授权分别建模，不能用一个“可访问”布尔值代替。
+
+## 10. 新增功能检查清单
+
+新增功能时至少确认：
+
+1. 功能属于哪个模块，是否需要公开接口或领域事件。
+2. 是否新增数据库表、约束和索引，迁移能否从当前版本增量执行。
+3. 服务端是否校验身份、租户、角色、数据范围和具体动作。
+4. 是否包含跨租户、越权、重复、并发、断网、重试或补偿场景。
+5. 日志、审计和错误响应是否避免密码、令牌、消息正文与文件内容泄露。
+6. 是否同步更新验收条件、测试、接口兼容说明和开发交接单。
+7. 是否需要更新本文档；新增模块、移动关键入口或改变目录职责时必须同步更新。
