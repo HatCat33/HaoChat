@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $projectRoot = "F:\HaoChat"
-$requirementsRoot = "C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件"
+$requirementsRoot = "C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件"
 $promptPath = Join-Path $projectRoot "tools\automation\codex-orchestrator-prompt.md"
 $stateDirectory = Join-Path $projectRoot "target\automation"
 $mutex = [System.Threading.Mutex]::new($false, "Local\HaoChatCodexOrchestrator")

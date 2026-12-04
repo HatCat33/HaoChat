@@ -15,7 +15,7 @@
 
 ## 资料与范围
 
-- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（只读，本批未重新解释业务规则；历史报告已完成交叉核对）。
+- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（只读，本批未重新解释业务规则；历史报告已完成交叉核对）。
 - 验收条件：`docs/acceptance/HC-EP-10D.md`（9 条）、`HC-EP-10E.md`（8 条）、`HC-EP-10F.md`（8 条）、`HC-EP-11.md`（10 条），共 35 条。
 - 开发交接单：`docs/handoffs/HC-WINDOW-20261202-EP10DF-EP11-development.md`（2026-12-02 22:35），是 `docs/handoffs/` 中最新且无对应验收报告的交接单（上一批 FIX01 已于 19:35 验收）。
 - 架构基线：`docs/architecture/ADR-0001-JAVA_BACKEND.md`（Java 21 LTS、Spring Security、Flyway、Maven Wrapper、Testcontainers）。

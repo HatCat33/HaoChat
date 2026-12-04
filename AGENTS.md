@@ -8,13 +8,13 @@ HaoChat 是面向企业的即时通讯与协作系统，也是未来企业 Agent
 
 ## 事实来源
 
-- 已批准需求：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`
+- 已批准需求：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`
 - 架构决策：`docs/architecture/`
 - 验收条件：`docs/acceptance/`
 - 开发交接：`docs/handoffs/`
 - 验收报告：`docs/reports/`
 - 用户审核结论：`docs/user-reviews/`
-- 其他原始需求资料位于 `C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件`，未经用户明确要求不得修改、移动、重命名或删除。
+- 其他原始需求资料位于 `C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件`，未经用户明确要求不得修改、移动、重命名或删除。
 - 项目计划在仓库与需求资料目录保留同步版本。修改里程碑、排期、范围或验收节奏时，必须同步更新 `docs/PROJECT_PLAN_M1.md` 与需求目录中的 `HaoChat项目计划_M1.md`，并校验周期、固定时间和完成标准一致。
 
 若需求存在歧义、缺少验收条件，或与架构决策冲突，先记录问题并请用户确认，不得擅自扩大业务范围。

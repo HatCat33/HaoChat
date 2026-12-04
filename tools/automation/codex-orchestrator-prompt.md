@@ -2,7 +2,7 @@
 
 会话建议名称由触发脚本放在本提示末尾。开始前读取 `docs/SESSION_HANDOFF.md`；完成一个夜间交付包、修复批次或发现新的 BLOCKED 后，必须更新该交接文件，供后续新会话继续。
 
-你正在执行 HaoChat 的无人值守编排。项目目录为 `F:\HaoChat`，需求资料目录为 `C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件`。
+你正在执行 HaoChat 的无人值守编排。项目目录为 `F:\HaoChat`，需求资料目录为 `C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件`。
 
 ## 输出方式
 

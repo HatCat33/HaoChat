@@ -9,8 +9,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
 
-SOURCE = Path(r"C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat编程语言与技术栈选型说明_V1.0.docx")
-OUTPUT = Path(r"C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat编程语言与技术栈选型说明_V1.1_Java版.docx")
+SOURCE = Path(r"C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat编程语言与技术栈选型说明_V1.0.docx")
+OUTPUT = Path(r"C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat编程语言与技术栈选型说明_V1.1_Java版.docx")
 
 
 def replace_paragraph(paragraph, text):

@@ -12,7 +12,7 @@
 
 ## 资料与范围
 
-- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（只读存在性核验；本批仅修补审计上下文，未见与验收条件直接矛盾的业务规则需要补写）。
+- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（只读存在性核验；本批仅修补审计上下文，未见与验收条件直接矛盾的业务规则需要补写）。
 - 验收条件：`docs/acceptance/HC-NIGHT-20261128-FIX03.md`（6 条可验证条件 + 兼容/迁移/回滚约束）。
 - 开发交接单：`docs/handoffs/HC-NIGHT-20261128-FIX03-2026-11-29-development.md`（2026-11-29 23:27 新建，是 `docs/handoffs/` 中唯一无对应报告的最新交付）。
 - 架构决策：`docs/architecture/ADR-0001-JAVA_BACKEND.md`（Java 21 LTS、Maven Wrapper、Spring Security、Flyway、PostgreSQL、WebSocket、JUnit/Testcontainers）。

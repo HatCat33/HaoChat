@@ -12,7 +12,7 @@
 
 ## 资料与范围
 
-- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（历史验收已只读取证；本次未发现与验收条件冲突的业务规则；文件不在仓库内，本批未重复解析）。
+- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`（历史验收已只读取证；本次未发现与验收条件冲突的业务规则；文件不在仓库内，本批未重复解析）。
 - 验收条件：`docs/acceptance/HC-NIGHT-20261129-FIX01.md`（6 条），上游 `docs/acceptance/HC-EP-08C.md` 第 2 条“新增处理人不能是发起人本人”。
 - 开发交接单：`docs/handoffs/HC-NIGHT-20261129-FIX01-2026-11-30-development.md`（2026-11-30 14:56，是 `docs/handoffs/` 中唯一尚无对应验收报告的最新交付；其余 11 份开发交接单均已有历史报告）。
 - 原失败报告：`docs/reports/HC-NIGHT-20261129-ACCEPTANCE-2026-11-30.md`（保留未改动，`DEF-03-01` 为本报告重验对象）。

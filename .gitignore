@@ -15,6 +15,8 @@ Thumbs.db
 
 # Build outputs and dependencies
 node_modules/
+__pycache__/
+*.py[cod]
 dist/
 build/
 coverage/

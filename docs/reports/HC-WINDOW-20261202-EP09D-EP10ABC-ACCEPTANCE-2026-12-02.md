@@ -15,7 +15,7 @@
 
 ## 资料与范围
 
-- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即使通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`。只读解析共享字符串，核对到「支持固定班、排班、弹性班、休息日和法定节假日」「识别迟到、早退、缺卡；支持补卡申请、异常申诉和管理员纠正」「提供个人、部门和企业日报/月报、异常统计及 Excel 导出」。未发现与四条验收条件直接矛盾的业务规则。请假抵扣/补卡申诉/部门报表/Excel 仍按交接单明确排除（R-12 剩余张力）。
+- 需求文件：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\HaoChat企业级需求规格说明书_最新版.xlsx`。只读解析共享字符串，核对到「支持固定班、排班、弹性班、休息日和法定节假日」「识别迟到、早退、缺卡；支持补卡申请、异常申诉和管理员纠正」「提供个人、部门和企业日报/月报、异常统计及 Excel 导出」。未发现与四条验收条件直接矛盾的业务规则。请假抵扣/补卡申诉/部门报表/Excel 仍按交接单明确排除（R-12 剩余张力）。
 - 验收条件：`docs/acceptance/HC-EP-09D.md`（6 条）、`HC-EP-10A.md`（6 条）、`HC-EP-10B.md`（6 条）、`HC-EP-10C.md`（4 条），共 22 条可验证条件及接口/迁移约束。
 - 开发交接单：`docs/handoffs/HC-WINDOW-20261202-EP09D-EP10ABC-development.md`（2026-12-02 17:54）。这是 `docs/handoffs/` 中最新且此前无对应验收报告的单；本次未重复验收历史批次。
 - 架构基线：`docs/architecture/ADR-0001-JAVA_BACKEND.md`（Java 21 LTS、Spring Security、Flyway、Maven Wrapper、Testcontainers）。
