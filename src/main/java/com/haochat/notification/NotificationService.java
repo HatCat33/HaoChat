@@ -22,17 +22,20 @@ public class NotificationService implements NotificationPublisher {
     }
 
     @Override
+    @Transactional
     public void publish(UUID tenantId, UUID userId, String type, UUID actorUserId, String resourceType,
             UUID resourceId) {
         publish(tenantId, userId, type, actorUserId, resourceType, resourceId, null);
     }
 
     @Override
+    @Transactional
     public void publish(UUID tenantId, UUID userId, String type, UUID actorUserId, String resourceType,
             UUID resourceId, String bodyPreview) {
         UUID id = notifications.create(tenantId, userId, type, actorUserId, resourceType, resourceId, bodyPreview);
-        realtimePublisher.publish(userId, "notification.created",
-                Map.of("notificationId", id, "notificationType", type));
+        realtimePublisher.publish(tenantId, userId, "notification.created",
+                Map.of("notificationId", id, "notificationType", type),
+                "notification.created:" + id + ":" + userId);
     }
 
     public List<Notification> notifications(AuthPrincipal actor, boolean unreadOnly, int limit) {

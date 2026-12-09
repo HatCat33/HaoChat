@@ -5,7 +5,7 @@
 - 需求名称：私有仓库发布与验收闭环
 - 需求版本：1.0
 - Git 分支：`master`
-- Commit/hash：等待用户审阅文档；当前仍为基线 `47a5d517ef6ef5ebeb0f7c5a9a302f1721b60e24`
+- Commit/hash：`0f6f23570d6dfa62acfc844545c09bd2a3eec0a4`
 - 交接时间：2026-12-04（Asia/Shanghai）
 - 开发者：Codex
 
@@ -33,7 +33,7 @@
 | Git 禁入文件 | 上传脚本语法、安全闸门、忽略路径与发布候选检查 | PASS；未带确认参数时停止，支持 `-ValidateOnly` | 脚本输出 |
 | 计划同步 | 两份 `HaoChat项目计划_M1.md` SHA-256 | PASS：`9A22315B5CD7F9ECA848596CFC1AD41F43DBD12B061FD7982267ED9C3B6D9BA0` | 文件哈希输出 |
 | 需求目录更名 | 移动内容、逐文件 SHA-256、仓库/Office XML/计划任务旧路径扫描 | PASS：17 个文件、1 个子目录、0 个哈希差异；旧路径文本 0 命中 | 本次路径迁移检查输出 |
-| 远程仓库 | 核对 GitHub 可见性、默认分支和远程提交 | 等待用户审阅后执行；当前未创建、未推送 | 发布脚本最终输出 |
+| 远程仓库 | 核对 GitHub 可见性、默认分支和远程提交 | PASS：`HatCat33/HaoChat` 为 PRIVATE，默认分支 `master`，本地与 `origin/master` 均为 `0f6f235` | GitHub/Git 输出 |
 
 ## 部署、迁移与回滚
 

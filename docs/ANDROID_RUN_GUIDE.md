@@ -1,0 +1,223 @@
+# HaoChat Android 运行说明
+
+## 环境
+
+- Java 21。
+- Android SDK 35；最低运行版本 Android 8.0（API 26）。
+- 项目入口：`clients/android/`。
+- 服务端应按 `docs/HAOCHAT_RUN_GUIDE.md` 启动；不得把本地开发服务直接暴露到公网。
+
+## 构建与测试
+
+在 PowerShell 中执行：
+
+```powershell
+cd F:\HaoChat\clients\android
+$env:JAVA_HOME = '<本机 JDK 21 目录>'
+$env:ANDROID_HOME = '<本机 Android SDK 目录>'
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+.\gradlew.bat test lintDebug assembleDebug assembleRelease
+```
+
+调试 APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。Release 产物未签名且 API 地址为无效占位，只用于验证 R8/资源裁剪，不能安装或发布为生产版本。`app/build/`、Gradle 缓存、SDK 路径和本地配置不得提交。
+
+## API 地址
+
+默认调试地址是 Android 模拟器访问宿主机所需的 `http://10.0.2.2:8080/`。需要连接局域网开发机时，通过命令行临时覆盖：
+
+```powershell
+.\gradlew.bat assembleDebug -PHAOCHAT_API_BASE_URL=http://192.168.1.10:8080/
+```
+
+在 Android Studio 中联调真机时，在项目根目录的本机 `gradle.properties` 或用户级 Gradle 配置中临时加入：
+
+```properties
+HAOCHAT_API_BASE_URL=http://192.168.1.10:8080/
+```
+
+将示例地址替换为电脑当前局域网 IPv4，重新 Sync 并运行；完成联调后删除该行。不要直接修改 `app/build.gradle.kts` 的默认值，也不要提交本地地址。模拟器应继续使用默认 `10.0.2.2`。
+
+真机通过 USB 调试时可以避免依赖局域网互访，临时构建回环地址并配置反向端口：
+
+```powershell
+.\gradlew.bat assembleDebug -PHAOCHAT_API_BASE_URL=http://127.0.0.1:8080/
+adb -s <真机序列号> reverse tcp:8080 tcp:8080
+adb -s <真机序列号> install -r .\app\build\outputs\apk\debug\app-debug.apk
+```
+
+USB 断开或电脑重启后应重新执行 `adb reverse`。结束测试可执行 `adb -s <真机序列号> reverse --remove tcp:8080`。这种回环地址只允许用于 Debug；敏感信息闸门会校验 Debug 地址仅属于 loopback、Android 模拟器或 RFC1918 私网，并继续禁止 Release 携带任何本机地址。
+
+仅调试构建允许明文 HTTP；正式构建固定拒绝明文且默认使用无效占位域名，必须在未来发布流程中通过受控配置提供 HTTPS 地址。不要把令牌或密钥写入 Gradle 参数。
+
+## 安装
+
+启动已创建的 Android 模拟器或连接测试设备，确认 `adb devices` 状态为 `device` 后执行：
+
+```powershell
+adb install -r .\app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.haochat.mobile/.MainActivity
+```
+
+如果模拟器持续显示 `offline`，停止该 AVD 后冷启动或换用另一 AVD；不得把 `offline` 状态记录为运行通过。
+
+需要使用本地 `demo-1` 企业测试管理员/成员、消息发布、群公告和权限拒绝路径时，按 [Android 演示测试指南](ANDROID_DEMO_TEST_GUIDE.md) 操作。弱密码 `123` 不符合服务端最小 12 位策略，不得为了演示降低安全规则。
+
+## 设备验收清单
+
+使用干净安装或清除应用数据后的设备逐项复验：
+
+1. 未登录冷启动不申请通知权限，也不创建 HaoChat 周期后台任务。
+2. 登录后才申请 Android 13+ 通知权限；拒绝后重启不应重复弹出，应用内通知仍可使用。
+3. 验证消息、工作台、通讯录、我的四个主导航，以及会话搜索、全部/未读/单聊/群聊数量与筛选、置顶/普通会话分区、单聊和群聊收发。通讯录应支持姓名、账号和工号搜索；点击活动联系人应打开或创建真实单聊。会话菜单应能切换置顶和免打扰。
+4. 从工作台进入审批中心，核对“待我审批/我的申请/我关注”、只统计 `PENDING` 的可操作数量、搜索与状态筛选、详情表单、附件、审批轨迹和系统返回。提交申请、催办、撤回及待办同意/拒绝/转交/加签/退回应继续经过服务端权限、状态和确认校验；客户端不得根据按钮可见性推断授权。
+5. 从工作台进入考勤，核对本人月历、服务端已有日期结果、日详情、今日班次/休息日、打卡记录、假期余额及本人申请。Wi-Fi/外勤打卡、请假、销假、补卡和申诉均应经过表单校验、确认与服务端授权；管理配置、部门报表和导出继续使用受控 Web 入口。
+6. 群聊标题应显示“内部群”，聊天记录按设备本地时区显示每天一个日期分隔；在聊天页按系统返回键应回到会话列表，关闭会话后已读徽标、最新消息和时间摘要应刷新。
+7. 杀进程重开后会话应能从 Keystore 密文恢复；退出或最终 401 后应清除会话并取消后台任务。
+8. 断开服务端连接时应用应保留当前页面并显示等待恢复，不应出现 `FATAL EXCEPTION`；恢复后应通过 REST 游标补齐离线消息并恢复实时连接。
+9. 对图片、PDF 和文本分别复验上传、权限控制的预览和系统“另存为”；在安全文件工作区核对可用文件/回收站、位置筛选、稳定排序、版本脉络及服务端返回的逐项权限。取消或失败时不得留下不完整导出文件。
+10. 核对消息页快捷入口、工作通知收件箱、公告阅读、群协作概览、企业信息查找、组织通讯录以及“我的”中的设备安全分区。搜索与收藏只能回到当前可见且类型匹配的会话；需关注设备统一按风险状态异常或信任状态禁用判定。
+11. 在 1080x1920 或更小的有效可用高度复验考勤底部“请假 / 补卡/申诉 / 打卡”三个等宽固定高度入口，文字不得截断或重叠，且仅“打卡”为主操作。
+12. 冷启动、登录、进入工作台和打开考勤页均不得自动请求位置权限；只有用户明确选择外勤、确认隐私说明并提交时才请求一次位置。拒绝授权、定位超时或取消必须安全返回，不得退化为静默采集。
+13. 在“我的 > 外观”切换跟随系统、浅色和深色，杀进程重启后选择应保留；该偏好仅存在本机。
+14. 群聊输入区上方应显示文件、重要、提及、查找和群详情快捷入口；单聊不得显示群专属快捷区。
+15. 考勤月历可展开或收起；收起后月份摘要、已选日期详情和底部三个快捷操作仍保持可见与可用。
+16. 群聊他人消息应展示本机生成的首字头像和发送者，文件卡按服务端媒体类型显示 PDF/图片/文本及独立预览/另存权限；重要消息接收人可直达“确认收到/回复”。
+17. 从搜索或收藏打开消息应定位并强调真实目标；目标已不可见时明确提示。长聊天离开最新区域后应出现“回到最新”，阅读历史时新消息不强制抢回底部。
+18. 文本发送期间按钮不可重复点击；重要消息发送前需确认，取消后草稿/回复/提及保持；文件读取期间不得重复打开选择器。
+19. 会话时间区分今天、昨天、本年日期和跨年日期；免打扰未读显示圆点，普通未读超过 99 显示 `99+`，从聊天返回后列表位置保持。
+20. 从聊天页进入查找时默认只显示当前结构化会话的搜索/收藏结果；切换“查全部”后才展示全部服务端可见会话。从首页进入不得继承旧范围。
+
+定位兼容复验时按系统版本分别检查：API 26–29 使用受限的 legacy single-update 路径，API 30+ 使用 current-location 路径。两类设备都必须先确认冷启动、登录、进入工作台和打开考勤不会请求位置；只有选择外勤、确认隐私说明并点击“获取当前位置”后才允许请求。取消、拒绝、关闭系统定位或超时后不得自动提交打卡，也不得用占位经纬度代替真实结果。
+
+## API 兼容冒烟脚本
+
+已配置目标 AVD 后，可集中执行安装、启动、PID、错误日志和截图采集：
+
+```powershell
+cd F:\HaoChat
+.\tools\android\Invoke-HaoChatAndroidCompatibility.ps1 -ApiLevels 29,34
+```
+
+同一 API 有多个 AVD 时可显式选择，避免命中已知不稳定设备：
+
+```powershell
+.\tools\android\Invoke-HaoChatAndroidCompatibility.ps1 -ApiLevels 35 -AvdName Pixel_3_API_35
+```
+
+脚本只使用已存在的 AVD，不会自动下载镜像或伪造运行结果。证据写入 `target/android-compatibility/<时间>/`，该目录不提交。返回码 `2` 表示至少一个目标 API 因未配置 AVD或环境问题而 `BLOCKED`，应先在 Android Studio Device Manager 用已安装镜像创建 AVD 后重跑。
+
+返回码 `1` 表示至少一个目标出现产品或产物失败（安装、API 错配、进程、UI 层级、FATAL/ANR 或可选无障碍审计），不能降级解释为环境问题。添加 `-AuditAccessibility` 可检查基础 48dp/输入/密码语义；添加 `-ClearAppData` 可在模拟器上显式清除 HaoChat 测试状态后复验登录页，该选项不会对真机执行。
+
+脚本会依次检查 `ANDROID_HOME`、`ANDROID_SDK_ROOT` 和本机已知 SDK 目录，并选择同时具备所需 `adb`、模拟器及系统镜像能力的根目录。若电脑存在“工具目录”和“镜像目录”分离的多个 SDK，建议显式传入 `-AndroidSdk`，避免 AVD 找不到 `system-images`。
+
+TalkBack 环境探测只允许在模拟器执行，并在结束时恢复辅助功能开关：
+
+```powershell
+.\tools\android\Invoke-HaoChatTalkBackProbe.ps1 -Serial emulator-5554
+```
+
+`SUPPORTED_RUNTIME` 只证明 TalkBack 服务成功绑定且触摸探索已启用，不能替代人工听读顺序验收；镜像没有 TalkBack 或服务不能绑定时必须保留 `BLOCKED`。
+
+对当前前台 HaoChat 页面执行基础 UIAutomator 无障碍审计：
+
+```powershell
+.\tools\android\Test-HaoChatUiAccessibility.ps1 `
+  -Serial emulator-5554 `
+  -RequiredText '欢迎使用 HaoChat','企业代码','账号','密码','安全登录'
+```
+
+实时模式只允许 `emulator-*`，会核对 HaoChat 是否为前台应用，并按实际 density 检查 48dp 触控目标、输入标签和密码语义。也可使用 `-UiXmlPath` 与 `-DensityDpi` 离线审计已保存层级。`PASS_UI_AUDIT` 是基础静态语义/尺寸证据，不能替代 TalkBack 人工耳听、颜色对比或完整业务流程验收。
+
+Debug APK 受不同 Android SDK/build-tools 的 ZIP 排序和填充影响时，文件 SHA-256 可能不同。可用内容身份脚本同时核对每个 ZIP 条目的未压缩内容、签名证书和 16 KiB 对齐：
+
+```powershell
+.\tools\android\Test-HaoChatApkContentIdentity.ps1 `
+  -ReferenceApk .\target\acceptance-evidence\hc-night-ux67-ux90\delivered-debug.apk `
+  -CandidateApk .\clients\android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+只有输出 `PASS_CONTENT_IDENTITY` 才能说明两包内容身份一致；`byteIdentity=false` 仍必须保留并解释，不能把内容级一致冒充为字节级可复现。Debug 包不作为发布制品，正式发布仍需受控、可复现的 Release 构建和生产签名流程。
+
+Lint 完成后执行审核基线闸门：
+
+```powershell
+.\tools\android\Test-HaoChatAndroidLintBaseline.ps1
+```
+
+任何 Error、未审核 Warning ID 或已知 Warning 数量增长都会失败；当前允许的 7 个版本/工具链警告只能减少。该闸门不是 suppress 或风险豁免，依赖与 target SDK 升级仍需独立兼容批次。
+
+Debug 与 Release Manifest 合并完成后执行权限和组件暴露安全闸门：
+
+```powershell
+.\tools\android\Test-HaoChatAndroidManifestSecurity.ps1
+```
+
+脚本检查最终合并产物，而不只检查应用自身 Manifest：未审核权限、未显式声明 exported、未审核的导出组件、受系统权限保护不正确、Release 明文网络、备份开启、数据提取规则缺失或 FileProvider 暴露都会失败并返回 1；输入 Manifest 或规则文件缺失时返回 2。Debug 仅为本机联调允许明文 HTTP，Release 必须保持 `usesCleartextTraffic=false`。权限允许表包含应用直接声明的网络、通知和受控外勤定位，以及 WorkManager 合并引入的网络状态、唤醒、开机、前台服务和签名级动态广播权限；新增权限必须先独立审核，不能直接扩大允许表。
+
+生成 Debug/Release BuildConfig 和 DEX 后执行敏感信息与调试输出闸门：
+
+```powershell
+.\tools\android\Test-HaoChatAndroidSecretLogging.ps1
+```
+
+脚本只扫描 Android 生产源码、Gradle 配置和本地生成产物，不读取测试账号或需求目录密钥文件。直接 Log/println/堆栈输出、高置信度私钥或云密钥格式、Release 本机地址、缺失的 R8/资源裁剪、错误的 Debug/Release API 地址都会失败并返回 1；必需输入缺失返回 2。字段名、模型属性和测试源码中的假令牌不作为真实密钥结论。Release DEX 必须包含无效 HTTPS 占位且不得包含模拟器或 localhost 地址；未签名 Release 仍禁止发布。
+
+WorkBuddy 可用总入口一次执行工具语法、Lint 基线、Manifest 安全和敏感泄漏四个静态质量闸门：
+
+```powershell
+.\tools\android\Invoke-HaoChatAndroidQualityGates.ps1
+```
+
+总入口不重复构建、不连接设备，保留每个子闸门的独立目录与日志，并生成 `stages.csv` 和总 `summary.json`。全部通过返回 0；任何产品/产物 FAIL 返回 1；没有 FAIL 但至少一个环境 BLOCKED 返回 2。若 PowerShell 工具语法失败，总入口不会继续执行不可信脚本。
+
+本机敏感存储边界可独立复验：
+
+```powershell
+.\tools\android\Test-HaoChatAndroidStorageSecurity.ps1
+```
+
+该闸门验证 Keystore AES-GCM 会话只以 ciphertext/iv 持久化、解密失败会清除状态、云备份与设备迁移排除敏感域，以及 FileProvider 只开放 `cacheDir/controlled-files` 子目录。发现明文 token 偏好、宽泛 root/files/external 路径、导出 provider 或 authority 不一致时返回 1；输入缺失返回 2。它只审查源码与 XML，不读取设备中的真实会话。
+
+提交独立验收前可核对 UX91–UX168 的资料包完整性：
+
+```powershell
+.\tools\android\Test-HaoChatAndroidAcceptancePack.ps1
+```
+
+脚本检查十三个批次的验收单与开发交接是否成对存在、是否已进入 `SESSION_HANDOFF.md`、必需章节是否完整，并只读列出 `docs/reports/` 的最新正式报告。它不会修改或替代 WorkBuddy 结论；当前最新正式报告仍是 UX67–UX90 PASS，UX91–UX168 继续等待独立验收。
+
+若系统镜像完整但本机缺少命令行 AVD 管理工具，可创建专用测试 AVD：
+
+```powershell
+.\tools\android\New-HaoChatCompatibilityAvd.ps1 -ApiLevel 34
+```
+
+该脚本不会下载镜像，也不会覆盖已有 AVD；镜像不完整时会立即失败。AVD 位于用户的 `.android/avd`，属于本机测试状态，不进入 Git。
+
+对已连接的单台设备或模拟器执行尺寸、方向与字体缩放巡检：
+
+```powershell
+.\tools\android\Invoke-HaoChatAdaptiveSmoke.ps1 -Profiles compact-normal,compact-medium,compact-large,compact-largest,landscape-normal,wide-normal
+```
+
+脚本会在每个配置下重启 HaoChat、采集启动结果、UI 层级和截图，并在结束时精确恢复设备原有的分辨率覆盖、密度覆盖、字体比例、自动旋转和固定方向。它不会登录、输入账号或提交业务数据；证据写入 `target/android-adaptive/`，不得提交。个人真机应显式传入 `-Serial`，并优先先在模拟器执行。
+
+需要同时检查每种配置的 48dp 触控目标、输入标签和密码语义时添加 `-AuditAccessibility`。如果横屏首屏只显示滚动控件的一部分，脚本会记录裁剪 observation、自动滚动并对完整控件再次审计；只有滚动后问题为 0 才通过。UIAutomator 空根节点会有限重试，连续失败仍明确停止。
+
+2026-12-04 已在 Pixel 3 API 35 AVD 完成基础核心流程和断网恢复验证。2026-12-05 已在小米 13 Android 16 / API 36 真机完成登录后核心流程、UX01–UX03 展示、Keystore 会话恢复、断网自动回连及 PDF 系统预览选择器验证。2026-12-06 又在 API 35、1080x1920 模拟器用最终 Debug 包完成登录、新设备验证、四主导航、UX04–UX24 的消息/工作台/审批/考勤/文件/通讯录/设备安全集中巡检；考勤快捷区无截断或重叠，冷启动、登录和打开考勤均未自动请求定位。2026-12-09 在 API 34 ATD 对 1.0、1.3、1.5、2.0 字体、横屏和 600dp 以上宽屏完成登录页结构巡检；横屏滚动后登录主操作和 Keystore 提示可达，测试前后模拟器设置一致。ATD 截图全黑，因此该证据只证明窗口尺寸、语义层级和操作可达，不作为视觉样式通过。为避免污染体验数据，巡检未提交审批、打卡、文件或设备高风险写操作。API 26–33 和完整文件导出仍待设备证据，不能以 API 34–36 或编译结果代替。
+
+## 安全与回滚
+
+- 会话凭据用 Android Keystore 的 AES-GCM 密钥加密，本机偏好中只有密文和随机 IV。
+- 设备 ID 只用于服务端设备信任，访问令牌不进入 WebSocket URL；连接使用 60 秒一次性票据。
+- 401 刷新在进程内单飞；并发失败请求不会重复消费已轮换的刷新令牌。
+- 刷新接口明确返回 401 时清除失效会话；断网或服务端 5xx 时保留加密会话，待网络恢复后重试。
+- 文件选择器只开放图片、PDF 和纯文本；文件在后台读取，上传和预览限制 10 MB，系统“另存为”下载限制 100 MB并直接流式写入目标位置，避免把完整下载长期保存在内存或普通缓存。
+- 预览只写入应用内部 `controlled-files` 临时缓存，并通过 FileProvider 一次性只读 URI 交给外部预览应用；过期临时文件会清理。外部应用的截图/复制能力不受 HaoChat 完全控制。
+- Android 13+ 需用户授权通知；锁屏只显示通用工作通知，不显示正文。WorkManager 周期补拉最短约 15 分钟且受省电策略影响，不等同于即时推送。
+- 合并后的 Manifest 还会由 WorkManager 引入 `WAKE_LOCK`、`ACCESS_NETWORK_STATE`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE` 和签名级动态广播权限；这些不是危险运行时权限。客户端不申请存储、相机、麦克风或系统通讯录权限。Manifest 声明粗略/精确位置仅用于受控外勤打卡；应用启动、登录、后台同步、Wi-Fi 打卡和进入考勤页均不得请求位置。
+- 卸载应用会删除本机数据；服务端仍可通过设备管理执行远程退出。
+- EP-12/EP-13 没有服务端迁移。回滚 Android 客户端只需卸载 APK 或撤销 `clients/android/`，不会改变服务端数据；用户通过系统“另存为”导出的文件不会随卸载自动删除。
+- EP-14 Android 加固同样不含服务端迁移；Windows、iOS 真机构建与音视频不在本轮范围。
+- 审批中心已支持受控申请和待办动作，但最终授权、实例状态、附件权限和高风险确认均由服务端决定；客户端回滚不回滚已经由服务端接受的业务动作。
+- 考勤已支持受控 Wi-Fi/外勤打卡、请假、销假、补卡和申诉；外勤位置只在明确操作后一次性取得。移动端仍不提供管理配置、部门报表或导出。

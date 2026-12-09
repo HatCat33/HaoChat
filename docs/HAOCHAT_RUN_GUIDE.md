@@ -115,6 +115,10 @@ docker compose ps
 
 正常情况下，`postgres` 和 `redis` 都显示 `healthy`。
 
+多实例运行时，每个实例必须设置唯一的 `HAOCHAT_INSTANCE_ID`，并使用相同的数据库、Redis 和 `HAOCHAT_REALTIME_CHANNEL`。默认 Outbox 每 500 毫秒最多领取 100 条，租约 30 秒；可通过 `.env.example` 中的参数调整。Redis 暂时不可用时，本机连接仍会收到提交后的降级投递，Outbox 事件保持待重试；客户端断线后仍以 REST 游标补偿。
+
+运维可通过 Actuator metrics 观察 `haochat.realtime.outbox.pending`、`retrying`、`expired_locks`、`published` 和 `failed`。失败日志只包含事件 ID 与安全失败码，不包含消息正文或文件内容。积压持续增长时应先检查 Redis、数据库连接和实例唯一标识，不得直接删除 Outbox 数据。
+
 ### 4. 运行测试并构建
 
 ```powershell

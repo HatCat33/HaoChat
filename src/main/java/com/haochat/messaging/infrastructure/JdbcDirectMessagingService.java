@@ -5,7 +5,7 @@ package com.haochat.messaging.infrastructure;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.haochat.messaging.DirectMessagingService;
-import com.haochat.messaging.MessagingRealtimeGateway;
+import com.haochat.messaging.api.RealtimePublisher;
 import com.haochat.collaboration.MessagePolicyReader;
 import com.haochat.shared.audit.AuditLogPort;
 import com.haochat.file.api.SecureFileAccess;
@@ -19,23 +19,21 @@ import java.time.Instant;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class JdbcDirectMessagingService extends DirectMessagingService implements DirectMessageCollaboration  {
 
     private final JdbcTemplate jdbc;
-    private final MessagingRealtimeGateway realtimeGateway;
+    private final RealtimePublisher realtimePublisher;
     private final SecureFileAccess fileAccess;
     private final AuditLogPort auditLog;
     private final MessagePolicyReader messagePolicies;
 
-    public JdbcDirectMessagingService(JdbcTemplate jdbc, MessagingRealtimeGateway realtimeGateway,
+    public JdbcDirectMessagingService(JdbcTemplate jdbc, RealtimePublisher realtimePublisher,
             SecureFileAccess fileAccess, AuditLogPort auditLog, MessagePolicyReader messagePolicies) {
         this.jdbc = jdbc;
-        this.realtimeGateway = realtimeGateway;
+        this.realtimePublisher = realtimePublisher;
         this.fileAccess = fileAccess;
         this.auditLog = auditLog;
         this.messagePolicies = messagePolicies;
@@ -43,9 +41,9 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
 
     @Autowired
     public JdbcDirectMessagingService(MessagingPersistence persistence,
-            MessagingRealtimeGateway realtimeGateway, SecureFileAccess fileAccess, AuditLogPort auditLog,
+            RealtimePublisher realtimePublisher, SecureFileAccess fileAccess, AuditLogPort auditLog,
             MessagePolicyReader messagePolicies) {
-        this(persistence.jdbc(), realtimeGateway, fileAccess, auditLog, messagePolicies);
+        this(persistence.jdbc(), realtimePublisher, fileAccess, auditLog, messagePolicies);
     }
 
     @Transactional
@@ -182,10 +180,10 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 FROM direct_messages WHERE id = ?
                 """, (rs, row) -> message(rs), messageId);
         audit(actor, "DIRECT_MESSAGE_SENT", messageId, requestId);
-        afterCommit(() -> {
-            realtimeGateway.publish(low, "message.created", message);
-            realtimeGateway.publish(high, "message.created", message);
-        });
+        realtimePublisher.publish(actor.tenantId(), low, "message.created", message,
+                eventKey("message.created", messageId, low));
+        realtimePublisher.publish(actor.tenantId(), high, "message.created", message,
+                eventKey("message.created", messageId, high));
         return message;
     }
 
@@ -212,8 +210,8 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         audit(actor, "DIRECT_MESSAGE_EDITED", messageId, requestId);
         Message edited = requireMessage(actor, conversationId, messageId);
         List<UUID> participants = directParticipantIds(actor, conversationId);
-        afterCommit(() -> participants.forEach(userId -> realtimeGateway.publish(userId,
-                "message.updated", edited)));
+        participants.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "message.updated", edited, eventKey("message.updated", edited.editedAt(), messageId, userId)));
         return edited;
     }
 
@@ -230,8 +228,8 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         audit(actor, "DIRECT_MESSAGE_RECALLED", messageId, requestId);
         Message recalled = requireMessage(actor, conversationId, messageId);
         List<UUID> participants = directParticipantIds(actor, conversationId);
-        afterCommit(() -> participants.forEach(userId -> realtimeGateway.publish(userId,
-                "message.recalled", recalled)));
+        participants.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "message.recalled", recalled, eventKey("message.recalled", messageId, userId)));
         return recalled;
     }
 
@@ -417,10 +415,10 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 FROM direct_messages WHERE id = ?
                 """, (rs, row) -> message(rs), messageId);
         audit(actor, "DIRECT_FILE_MESSAGE_SENT", messageId, requestId);
-        afterCommit(() -> {
-            realtimeGateway.publish(low, "message.created", message);
-            realtimeGateway.publish(high, "message.created", message);
-        });
+        realtimePublisher.publish(actor.tenantId(), low, "message.created", message,
+                eventKey("message.created", messageId, low));
+        realtimePublisher.publish(actor.tenantId(), high, "message.created", message,
+                eventKey("message.created", messageId, high));
         return message;
     }
 
@@ -443,10 +441,10 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 SELECT CASE WHEN participant_low_id = ? THEN participant_high_id ELSE participant_low_id END
                 FROM direct_conversations WHERE id = ? AND tenant_id = ?
                 """, UUID.class, actor.userId(), conversationId, actor.tenantId());
-        afterCommit(() -> {
-            realtimeGateway.publish(actor.userId(), "conversation.read", receipt);
-            realtimeGateway.publish(peerUserId, "conversation.read", receipt);
-        });
+        realtimePublisher.publish(actor.tenantId(), actor.userId(), "conversation.read", receipt,
+                eventKey("conversation.read", conversationId, actor.userId(), effectiveSequence, actor.userId()));
+        realtimePublisher.publish(actor.tenantId(), peerUserId, "conversation.read", receipt,
+                eventKey("conversation.read", conversationId, actor.userId(), effectiveSequence, peerUserId));
         return receipt;
     }
 
@@ -533,13 +531,8 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         auditLog.append(actor, eventType, "DIRECT_MESSAGE", targetId, requestId);
     }
 
-    private void afterCommit(Runnable action) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                action.run();
-            }
-        });
+    private String eventKey(Object... parts) {
+        return String.join(":", java.util.Arrays.stream(parts).map(String::valueOf).toList());
     }
 
     private ResponseStatusException notFound(String message) {

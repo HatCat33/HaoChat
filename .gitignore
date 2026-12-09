@@ -19,6 +19,13 @@ __pycache__/
 *.py[cod]
 dist/
 build/
+.gradle/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+*.iml
+local.properties
 coverage/
 target/
 bin/

@@ -56,6 +56,13 @@ haochat:
   retention:
     cron: ${HAOCHAT_RETENTION_CRON:0 30 2 * * *}
     zone: ${HAOCHAT_RETENTION_ZONE:Asia/Shanghai}
+  realtime:
+    enabled: ${HAOCHAT_REALTIME_ENABLED:true}
+    channel: ${HAOCHAT_REALTIME_CHANNEL:haochat:realtime:v1}
+    instance-id: ${HAOCHAT_INSTANCE_ID:${spring.application.name}-${random.uuid}}
+    poll-delay: ${HAOCHAT_OUTBOX_POLL_DELAY_MS:500}
+    batch-size: ${HAOCHAT_OUTBOX_BATCH_SIZE:100}
+    lock-duration: ${HAOCHAT_OUTBOX_LOCK_DURATION:PT30S}
   identity:
     bootstrap-token: ${HAOCHAT_BOOTSTRAP_TOKEN:}
     local-review-device-code-enabled: ${HAOCHAT_LOCAL_REVIEW_DEVICE_CODE_ENABLED:false}

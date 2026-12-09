@@ -83,7 +83,7 @@ src
 |---|---|---|
 | `com.haochat.identity` | 租户身份、账号、密码登录、访问/刷新令牌、退出、锁定、停用和当前调用人上下文 | `IdentityController`、`IdentityService`、`AuthTokenFilter` |
 | `com.haochat.organization` | 部门、岗位、成员目录、角色、数据范围、组织授权与组织审计 | `OrganizationController`、`OrganizationService`、`OrganizationAuthorizer` |
-| `com.haochat.messaging` | 单聊会话、可靠文本消息、未读已读、离线同步、实时连接票据和 WebSocket 推送 | `DirectMessagingController`、`DirectMessagingService`、`MessagingRealtimeGateway` |
+| `com.haochat.messaging` | 单聊会话、可靠文本消息、未读已读、离线同步、实时连接票据、事务 Outbox、Redis 跨实例广播和本机 WebSocket 投递 | `DirectMessagingController`、`DirectMessagingService`、`RealtimePublisher`、`RealtimeOutboxRelay`、`MessagingRealtimeGateway` |
 | `com.haochat.group` | 群生命周期、成员和角色权限、可靠群文本消息、未读已读与离线补偿 | `GroupController`、`GroupService` |
 | `com.haochat.collaboration` | 引用、收藏、编辑留痕、撤回、转发、重要消息确认和统一搜索 | `MessageCollaborationController`、`MessageForwardController` |
 | `com.haochat.file` | 安全文件消息、版本和生命周期，以及查看、预览、下载、编辑、转发、分享、删除、恢复和授权等独立动作权限 | `SecureFileController`、`SecureFileService` |
@@ -111,6 +111,8 @@ src
 | `/actuator/health` | Spring Boot Actuator | 健康检查 |
 
 访问令牌不得放入 WebSocket URL。实时连接只使用一次性短期票据；可靠消息以数据库序号和 REST 游标同步为准，WebSocket 不作为唯一数据来源。
+
+实时事件由 `messaging.api.RealtimePublisher` 公开端口接收，并与业务数据在同一事务写入 `realtime_outbox_events`。中继使用 `FOR UPDATE SKIP LOCKED`、有限租约和指数退避安全抢占事件，成功广播 Redis 后才标记发布；各实例订阅版本化通道并按事件 ID 去重，再由 `MessagingRealtimeGateway` 仅向租户和用户都匹配的本机连接发送。群聊、通知等模块只依赖公开端口，不访问 Outbox 表。
 
 ## 4. 模块边界
 
@@ -161,6 +163,8 @@ feature/
 | `V25__enterprise_governance.sql` | 三类治理后台、功能开关、治理角色、告警和临时接管 |
 | `V26__risk_alert_evidence.sql` | 风险告警证据去重和可追溯关联 |
 | `V27__identity_public_projections.sql` | 身份/租户跨模块稳定只读投影，不暴露密码或令牌字段 |
+| `V28__enterprise_hardening.sql` | 自动留存运行状态、调度幂等和失败码 |
+| `V29__realtime_transactional_outbox.sql` | 多实例实时事件持久 Outbox、幂等、租约、重试和索引 |
 
 新增迁移必须使用下一个连续版本，已经执行过的迁移不得修改、重命名或覆盖。生产回滚使用升级前备份和经过演练的恢复流程，不手工篡改 Flyway 历史。
 
@@ -224,7 +228,19 @@ feature/
 | `docs/user-reviews/` | 用户审核记录；已有记录不得修改或删除 |
 | `docs/SESSION_HANDOFF.md` | 最新会话状态和下一步，只保留一份最新交接 |
 | `docs/HAOCHAT_RUN_GUIDE.md` | 项目启动、停止、日志和 IDEA 操作 |
+| `docs/ANDROID_RUN_GUIDE.md` | Android 构建、安装、联调与安全边界 |
+| `docs/ANDROID_COMPATIBILITY_MATRIX.md` | Android API 26–35 能力差异与可执行复验 |
 | `docs/HAOCHAT_AUTOMATION_AND_USER_REVIEW.md` | Codex、WorkBuddy 和用户审核编排 |
+
+## 7.1 Android 客户端
+
+```text
+clients/android
+├─ app/         Android 平台壳、Compose UI、API/WebSocket 适配、安全存储和设备身份
+└─ core-sync/   不依赖 Android 的有序游标、去重和重连退避核心
+```
+
+`core-sync` 不得依赖 Activity、Android 存储或具体网络库，以保留未来 iOS/桌面适配边界。`app` 只能通过现有版本化 REST/WebSocket 契约访问服务端，不直连数据库。访问令牌不得进入 URL；本机长期凭据必须由 Android Keystore 加密。
 
 需求事实来源位于：
 
@@ -242,16 +258,23 @@ tools
 │  ├─ Register-HaoChatCodexTasks.ps1   注册/更新 Windows 定时任务
 │  ├─ Invoke-HaoChatCodex.ps1          无人值守调用 Codex
 │  └─ codex-orchestrator-prompt.md      自动编排状态机和交付容量规则
-└─ review/
+├─ android/
+│  ├─ Invoke-HaoChatAndroidCompatibility.ps1   API 26–35 安装、启动和日志兼容巡检
+│  ├─ Invoke-HaoChatAdaptiveSmoke.ps1           尺寸、方向、字体和无障碍自适应矩阵
+│  ├─ Invoke-HaoChatTalkBackProbe.ps1           仅模拟器 TalkBack 运行环境探测
+│  ├─ Invoke-HaoChatAndroidQualityGates.ps1     Android 静态质量与验收资料总入口
+│  └─ Test-HaoChatAndroid*.ps1                  Lint、Manifest、敏感泄漏、存储和资料闸门
+├─ review/
    ├─ Start-HaoChatReview.ps1           测试、构建并启动审核环境
    ├─ Stop-HaoChatReview.ps1            停止审核环境
+   ├─ Initialize-HaoChatDemoTenant.ps1  通过受控 API 创建/复用本地 demo-1 双角色企业
    ├─ Set-HaoChatUserReview.ps1         记录用户通过/返工/调整
    └─ Verify-HaoChatThreeAccountBrowser.mjs  三账号真实 Chrome 与手机宽度主流程验收
 └─ quality/
    └─ Invoke-DependencyAudit.ps1       联网执行依赖漏洞审计并保留证据
 ```
 
-脚本不得写入真实生产密钥。审核脚本生成的随机体验账号只保存在 `target/user-review/`，不得提交或对外发送。
+脚本不得写入真实生产密钥。审核脚本生成的随机体验账号或固定本地演示企业账号只保存在 `target/user-review/`，不得提交或对外发送；初始化必须调用公开 API，不得用脚本绕过服务端直接写库。Android 工具证据只写入已忽略的 `target/android-*`；PASS/FAIL/BLOCKED 必须保持可区分，资料完整性 PASS 不等于产品验收 PASS。
 
 ## 9. 已落地边界与后续模块落点
 

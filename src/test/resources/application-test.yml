@@ -4,6 +4,8 @@ spring:
       repositories:
         enabled: false
 haochat:
+  realtime:
+    enabled: false
   security:
     rate-limit:
       enabled: false

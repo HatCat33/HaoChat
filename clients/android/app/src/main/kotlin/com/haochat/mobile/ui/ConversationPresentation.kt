@@ -1,0 +1,167 @@
+package com.haochat.mobile.ui
+
+import com.haochat.mobile.ConversationFilter
+import com.haochat.mobile.model.Conversation
+import com.haochat.mobile.model.GroupConversation
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+data class ConversationListItem(
+    val id: String,
+    val title: String,
+    val preview: String,
+    val latestCreatedAt: String?,
+    val lastSequence: Long,
+    val unreadCount: Long,
+    val pinned: Boolean,
+    val muted: Boolean,
+    val group: Boolean,
+    val memberCount: Int? = null,
+)
+
+data class ConversationEmptyState(val title: String, val description: String)
+data class ConversationInboxSummary(
+    val unreadMessages: Long,
+    val unreadConversations: Int,
+    val pinnedConversations: Int,
+    val mutedConversations: Int,
+)
+data class ConversationSearchScope(val title: String, val description: String)
+data class ConversationTag(val text: String, val emphasized: Boolean = false)
+
+fun conversationTags(item: ConversationListItem): List<ConversationTag> = buildList {
+    if (item.group) add(ConversationTag("内部群", emphasized = true))
+    if (item.preview.startsWith("草稿：")) add(ConversationTag("草稿", emphasized = true))
+    if (item.pinned) add(ConversationTag("置顶"))
+    if (item.muted) add(ConversationTag("免打扰"))
+}
+
+fun conversationSearchScope(query: String): ConversationSearchScope = if (query.isBlank()) {
+    ConversationSearchScope("筛选当前会话", "输入会话名称或最近消息；聊天记录与收藏请使用企业信息查找")
+} else {
+    ConversationSearchScope("当前会话筛选", "只匹配已加载会话名称和最近一条消息")
+}
+
+fun conversationInboxSummary(
+    conversations: List<Conversation>,
+    groups: List<GroupConversation>,
+): ConversationInboxSummary {
+    val all = conversations.map { Triple(it.unreadCount, it.pinned, it.muted) } +
+        groups.map { Triple(it.unreadCount, it.pinned, it.muted) }
+    return ConversationInboxSummary(
+        unreadMessages = all.sumOf { it.first.coerceAtLeast(0) },
+        unreadConversations = all.count { it.first > 0 },
+        pinnedConversations = all.count { it.second },
+        mutedConversations = all.count { it.third },
+    )
+}
+
+fun conversationFilterCounts(
+    conversations: List<Conversation>,
+    groups: List<GroupConversation>,
+): Map<ConversationFilter, Int> = mapOf(
+    ConversationFilter.ALL to conversations.size + groups.size,
+    ConversationFilter.UNREAD to conversations.count { it.unreadCount > 0 } + groups.count { it.unreadCount > 0 },
+    ConversationFilter.DIRECT to conversations.size,
+    ConversationFilter.GROUP to groups.size,
+)
+
+fun conversationEmptyState(filter: ConversationFilter, hasQuery: Boolean): ConversationEmptyState {
+    if (hasQuery) return ConversationEmptyState("没有匹配的会话", "请尝试其他关键词")
+    return when (filter) {
+        ConversationFilter.ALL -> ConversationEmptyState("暂无会话", "新的工作消息会显示在这里")
+        ConversationFilter.UNREAD -> ConversationEmptyState("没有未读消息", "当前消息都已处理")
+        ConversationFilter.DIRECT -> ConversationEmptyState("暂无单聊", "可从通讯录选择同事发起会话")
+        ConversationFilter.GROUP -> ConversationEmptyState("暂无群聊", "加入的内部群会显示在这里")
+    }
+}
+
+fun buildConversationList(
+    conversations: List<Conversation>,
+    groups: List<GroupConversation>,
+    filter: ConversationFilter,
+    query: String,
+): List<ConversationListItem> {
+    val directs = conversations.map {
+        ConversationListItem(
+            id = it.id,
+            title = it.title,
+            preview = conversationPreview(it.latestContent, it.draft),
+            latestCreatedAt = it.latestCreatedAt,
+            lastSequence = it.lastSequence,
+            unreadCount = it.unreadCount,
+            pinned = it.pinned,
+            muted = it.muted,
+            group = false,
+        )
+    }
+    val groupItems = groups.map {
+        ConversationListItem(
+            id = it.id,
+            title = it.title,
+            preview = conversationPreview(it.latestContent, it.draft, "${it.memberCount} 位成员"),
+            latestCreatedAt = it.latestCreatedAt,
+            lastSequence = it.lastSequence,
+            unreadCount = it.unreadCount,
+            pinned = it.pinned,
+            muted = it.muted,
+            group = true,
+            memberCount = it.memberCount,
+        )
+    }
+    val normalizedQuery = query.trim()
+    return (directs + groupItems)
+        .asSequence()
+        .filter {
+            when (filter) {
+                ConversationFilter.ALL -> true
+                ConversationFilter.UNREAD -> it.unreadCount > 0
+                ConversationFilter.DIRECT -> !it.group
+                ConversationFilter.GROUP -> it.group
+            }
+        }
+        .filter {
+            normalizedQuery.isEmpty() ||
+                it.title.contains(normalizedQuery, ignoreCase = true) ||
+                it.preview.contains(normalizedQuery, ignoreCase = true)
+        }
+        .sortedWith(
+            compareByDescending<ConversationListItem> { it.pinned }
+                .thenByDescending { parseInstant(it.latestCreatedAt) ?: Instant.EPOCH }
+                .thenByDescending { it.lastSequence }
+                .thenBy { it.title },
+        )
+        .toList()
+}
+
+internal fun conversationPreview(latestContent: String?, draft: String, emptyText: String = "开始一段对话"): String =
+    draft.takeIf(String::isNotBlank)?.let { "草稿：$it" } ?: latestContent ?: emptyText
+
+fun formatConversationTime(
+    raw: String?,
+    now: ZonedDateTime = ZonedDateTime.now(),
+): String {
+    val instant = parseInstant(raw) ?: return ""
+    val value = instant.atZone(now.zone)
+    return when {
+        value.toLocalDate() == now.toLocalDate() -> value.format(DateTimeFormatter.ofPattern("HH:mm"))
+        value.toLocalDate() == now.toLocalDate().minusDays(1) -> "昨天"
+        value.year == now.year -> value.format(DateTimeFormatter.ofPattern("M月d日"))
+        else -> value.format(DateTimeFormatter.ofPattern("yyyy/M/d"))
+    }
+}
+
+internal fun conversationUnreadBadge(unreadCount: Long, muted: Boolean): String? = when {
+    unreadCount <= 0 -> null
+    muted -> "•"
+    unreadCount > 99 -> "99+"
+    else -> unreadCount.toString()
+}
+
+private fun parseInstant(raw: String?): Instant? = raw?.takeIf(String::isNotBlank)?.let { value ->
+    runCatching { Instant.parse(value) }.getOrElse {
+        runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
+    }
+}

@@ -115,5 +115,14 @@ class DatabaseMigrationTest {
                 + "WHERE table_schema = 'public' AND table_name = 'message_retention_runs' "
                 + "AND column_name IN ('trigger_type','scheduled_for','failure_code') ORDER BY column_name",
                 String.class)).containsExactly("failure_code", "scheduled_for", "trigger_type");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables "
+                + "WHERE table_schema = 'public' AND table_name = 'realtime_outbox_events'", Integer.class))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT column_name FROM information_schema.columns "
+                + "WHERE table_schema = 'public' AND table_name = 'realtime_outbox_events' "
+                + "ORDER BY ordinal_position", String.class)).containsExactly(
+                        "id", "tenant_id", "target_user_id", "event_type", "event_version", "payload_json",
+                        "idempotency_key", "status", "attempt_count", "next_attempt_at", "locked_by",
+                        "locked_until", "last_failure_code", "created_at", "published_at");
     }
 }

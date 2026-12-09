@@ -3,7 +3,6 @@ package com.haochat.messaging;
 import com.haochat.collaboration.MessagePolicyReader;
 import com.haochat.file.api.SecureFileAccess;
 import com.haochat.identity.AuthPrincipal;
-import com.haochat.messaging.MessagingRealtimeGateway;
 import com.haochat.messaging.api.DirectMessageCollaboration.MessageSnapshot;
 import com.haochat.messaging.api.DirectMessageCollaboration;
 import com.haochat.shared.audit.AuditLogPort;

@@ -1,0 +1,116 @@
+package com.haochat.mobile.ui
+
+import com.haochat.mobile.ConversationFilter
+import com.haochat.mobile.model.Conversation
+import com.haochat.mobile.model.GroupConversation
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import org.junit.Test
+import kotlin.test.assertEquals
+
+class ConversationPresentationTest {
+    private val direct = Conversation(
+        id = "direct", peerUserId = "peer", title = "项目小组", lastSequence = 8,
+        unreadCount = 2, latestContent = "发布计划", latestCreatedAt = "2026-12-04T11:30:00Z",
+        pinned = false, muted = false, draft = "",
+    )
+    private val pinnedGroup = GroupConversation(
+        id = "group", title = "研发内部群", role = "MEMBER", memberCount = 12,
+        lastSequence = 3, unreadCount = 0, latestContent = "安全评审",
+        latestCreatedAt = "2026-12-03T12:00:00Z", pinned = true, muted = false, draft = "",
+    )
+
+    @Test
+    fun `pinned conversations stay first and search covers title and preview`() {
+        assertEquals(
+            listOf("group", "direct"),
+            buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.ALL, "").map { it.id },
+        )
+        assertEquals(
+            listOf("direct"),
+            buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.ALL, "发布").map { it.id },
+        )
+        assertEquals(
+            listOf("group"),
+            buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.GROUP, "内部").map { it.id },
+        )
+    }
+
+    @Test
+    fun `filters unread and formats local conversation time`() {
+        assertEquals(
+            listOf("direct"),
+            buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.UNREAD, "").map { it.id },
+        )
+        val now = ZonedDateTime.of(2026, 12, 4, 20, 0, 0, 0, ZoneId.of("Asia/Shanghai"))
+        assertEquals("19:30", formatConversationTime("2026-12-04T11:30:00Z", now))
+        assertEquals("昨天", formatConversationTime("2026-12-03T12:00:00Z", now))
+        assertEquals("12月2日", formatConversationTime("2026-12-02T12:00:00Z", now))
+        assertEquals("2025/12/4", formatConversationTime("2025-12-04T12:00:00Z", now))
+        assertEquals("", formatConversationTime(null, now))
+    }
+
+    @Test
+    fun `filter counts and empty states explain the active view`() {
+        val counts = conversationFilterCounts(listOf(direct), listOf(pinnedGroup))
+        assertEquals(2, counts.getValue(ConversationFilter.ALL))
+        assertEquals(1, counts.getValue(ConversationFilter.UNREAD))
+        assertEquals(1, counts.getValue(ConversationFilter.DIRECT))
+        assertEquals(1, counts.getValue(ConversationFilter.GROUP))
+
+        assertEquals("没有未读消息", conversationEmptyState(ConversationFilter.UNREAD, false).title)
+        assertEquals("可从通讯录选择同事发起会话",
+            conversationEmptyState(ConversationFilter.DIRECT, false).description)
+        assertEquals("没有匹配的会话", conversationEmptyState(ConversationFilter.GROUP, true).title)
+    }
+
+    @Test
+    fun `draft preview takes priority without hiding the empty fallback`() {
+        assertEquals("草稿：稍后回复", conversationPreview("上一条消息", "稍后回复"))
+        assertEquals("上一条消息", conversationPreview("上一条消息", ""))
+        assertEquals("12 位成员", conversationPreview(null, "", "12 位成员"))
+    }
+
+    @Test
+    fun `inbox summary distinguishes unread messages from unread conversations`() {
+        val negative = direct.copy(id = "negative", unreadCount = -3, pinned = true, muted = true)
+        val summary = conversationInboxSummary(listOf(direct, negative), listOf(pinnedGroup))
+
+        assertEquals(2L, summary.unreadMessages)
+        assertEquals(1, summary.unreadConversations)
+        assertEquals(2, summary.pinnedConversations)
+        assertEquals(1, summary.mutedConversations)
+    }
+
+    @Test
+    fun `home search scope never claims full message search`() {
+        val idle = conversationSearchScope("")
+        val active = conversationSearchScope("项目")
+
+        assertEquals("筛选当前会话", idle.title)
+        assertEquals(true, idle.description.contains("聊天记录与收藏"))
+        assertEquals("当前会话筛选", active.title)
+        assertEquals("只匹配已加载会话名称和最近一条消息", active.description)
+    }
+
+    @Test
+    fun `compact list tags expose existing conversation state without inventing permissions`() {
+        val item = buildConversationList(
+            emptyList(),
+            listOf(pinnedGroup.copy(draft = "待确认", muted = true)),
+            ConversationFilter.ALL,
+            "",
+        ).single()
+
+        assertEquals(listOf("内部群", "草稿", "置顶", "免打扰"), conversationTags(item).map { it.text })
+        assertEquals(listOf("内部群", "草稿"), conversationTags(item).filter { it.emphasized }.map { it.text })
+    }
+
+    @Test
+    fun `unread badges cap counts and quiet muted conversations`() {
+        assertEquals(null, conversationUnreadBadge(0, muted = false))
+        assertEquals("7", conversationUnreadBadge(7, muted = false))
+        assertEquals("99+", conversationUnreadBadge(120, muted = false))
+        assertEquals("•", conversationUnreadBadge(120, muted = true))
+    }
+}

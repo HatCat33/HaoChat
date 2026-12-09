@@ -82,6 +82,8 @@ class DirectMessagingFlowTest {
 
         assertThat(duplicate.id()).isEqualTo(first.id());
         assertThat(duplicate.content()).isEqualTo("第一条消息");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM realtime_outbox_events WHERE event_type = 'message.created'",
+                Integer.class)).isEqualTo(2);
         assertThat(messagingService.messages(users.member(), conversation.id(), 0, 100)).containsExactly(first);
         assertThat(messagingService.conversations(users.admin()).getFirst().unreadCount()).isZero();
         assertThat(messagingService.conversations(users.member()).getFirst().unreadCount()).isEqualTo(1);

@@ -4,5 +4,5 @@ import java.util.UUID;
 
 public interface RealtimePublisher {
 
-    void publish(UUID userId, String type, Object payload);
+    void publish(UUID tenantId, UUID userId, String type, Object payload, String idempotencyKey);
 }

@@ -25,8 +25,6 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -76,10 +74,11 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         }
         audit(actor, "GROUP_CREATED", groupId, requestId);
         List<UUID> invitedUserIds = memberIds.stream().filter(userId -> !userId.equals(actor.userId())).toList();
-        afterCommit(() -> invitedUserIds.forEach(userId -> realtimePublisher.publish(userId,
-                "group.membership.added", Map.of("groupId", groupId))));
-        afterCommit(() -> invitedUserIds.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
-                "GROUP_INVITED", actor.userId(), "GROUP", groupId)));
+        invitedUserIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.membership.added", Map.of("groupId", groupId),
+                eventKey("group.membership.added", groupId, requestId, userId)));
+        invitedUserIds.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
+                "GROUP_INVITED", actor.userId(), "GROUP", groupId));
         return summary(actor, groupId);
     }
 
@@ -148,13 +147,12 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         }
         audit(actor, "GROUP_MEMBERS_INVITED", groupId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> {
-            invitedUserIds.forEach(userId -> realtimePublisher.publish(userId, "group.membership.added",
-                    Map.of("groupId", groupId)));
-            publishMembershipChanged(memberIds, groupId);
-            invitedUserIds.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
-                    "GROUP_INVITED", actor.userId(), "GROUP", groupId));
-        });
+        invitedUserIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.membership.added", Map.of("groupId", groupId),
+                eventKey("group.membership.added", groupId, requestId, userId)));
+        publishMembershipChanged(actor.tenantId(), memberIds, groupId, requestId);
+        invitedUserIds.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
+                "GROUP_INVITED", actor.userId(), "GROUP", groupId));
         return members(actor, groupId);
     }
 
@@ -174,10 +172,9 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         fileAccess.revokeFromConversation(actor, "GROUP", groupId, List.of(userId), requestId);
         audit(actor, "GROUP_MEMBER_REMOVED", groupId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> {
-            realtimePublisher.publish(userId, "group.membership.removed", Map.of("groupId", groupId));
-            publishMembershipChanged(memberIds, groupId);
-        });
+        realtimePublisher.publish(actor.tenantId(), userId, "group.membership.removed", Map.of("groupId", groupId),
+                eventKey("group.membership.removed", groupId, requestId, userId));
+        publishMembershipChanged(actor.tenantId(), memberIds, groupId, requestId);
     }
 
     @Transactional
@@ -194,7 +191,7 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 newRole.name(), actor.tenantId(), groupId, userId);
         audit(actor, "GROUP_MEMBER_ROLE_CHANGED", groupId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> publishMembershipChanged(memberIds, groupId));
+        publishMembershipChanged(actor.tenantId(), memberIds, groupId, requestId);
         return members(actor, groupId).stream().filter(member -> member.userId().equals(userId)).findFirst()
                 .orElseThrow(this::notFound);
     }
@@ -212,7 +209,7 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 actor.tenantId(), groupId, newOwnerUserId);
         audit(actor, "GROUP_OWNER_TRANSFERRED", groupId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> publishMembershipChanged(memberIds, groupId));
+        publishMembershipChanged(actor.tenantId(), memberIds, groupId, requestId);
     }
 
     @Transactional
@@ -226,10 +223,10 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         fileAccess.revokeFromConversation(actor, "GROUP", groupId, List.of(actor.userId()), requestId);
         audit(actor, "GROUP_MEMBER_LEFT", groupId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> {
-            realtimePublisher.publish(actor.userId(), "group.membership.removed", Map.of("groupId", groupId));
-            publishMembershipChanged(memberIds, groupId);
-        });
+        realtimePublisher.publish(actor.tenantId(), actor.userId(), "group.membership.removed",
+                Map.of("groupId", groupId),
+                eventKey("group.membership.removed", groupId, requestId, actor.userId()));
+        publishMembershipChanged(actor.tenantId(), memberIds, groupId, requestId);
     }
 
     @Transactional
@@ -246,8 +243,8 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 """, actor.tenantId(), groupId);
         fileAccess.revokeFromConversation(actor, "GROUP", groupId, memberIds, requestId);
         audit(actor, "GROUP_DISSOLVED", groupId, requestId);
-        afterCommit(() -> memberIds.forEach(userId -> realtimePublisher.publish(userId, "group.dissolved",
-                Map.of("groupId", groupId))));
+        memberIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId, "group.dissolved",
+                Map.of("groupId", groupId), eventKey("group.dissolved", groupId, requestId, userId)));
     }
 
     public List<GroupMessage> messages(AuthPrincipal actor, UUID groupId, long afterSequence, int limit) {
@@ -307,8 +304,8 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 WHERE m.id = ?
                 """, (rs, row) -> message(rs), messageId);
         audit(actor, "GROUP_FILE_MESSAGE_SENT", messageId, requestId);
-        afterCommit(() -> memberIds.forEach(userId -> realtimePublisher.publish(userId,
-                "group.message.created", message)));
+        memberIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.message.created", message, eventKey("group.message.created", messageId, userId)));
         return message;
     }
 
@@ -372,15 +369,14 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 """, (rs, row) -> message(rs), messageId);
         audit(actor, "GROUP_MESSAGE_SENT", messageId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> {
-            memberIds.forEach(userId -> realtimePublisher.publish(userId, "group.message.created", message));
-            LinkedHashSet<UUID> notificationUsers = new LinkedHashSet<>(mentionUserIds);
-            if (mentionAll) notificationUsers.addAll(memberIds);
-            notificationUsers.remove(actor.userId());
-            notificationUsers.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
-                    mentionAll ? "GROUP_MENTION_ALL" : "GROUP_MENTION", actor.userId(), "MESSAGE", messageId,
-                    notificationPreview(actor.tenantId(), groupId, userId, content.trim())));
-        });
+        memberIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.message.created", message, eventKey("group.message.created", messageId, userId)));
+        LinkedHashSet<UUID> notificationUsers = new LinkedHashSet<>(mentionUserIds);
+        if (mentionAll) notificationUsers.addAll(memberIds);
+        notificationUsers.remove(actor.userId());
+        notificationUsers.forEach(userId -> notificationPublisher.publish(actor.tenantId(), userId,
+                mentionAll ? "GROUP_MENTION_ALL" : "GROUP_MENTION", actor.userId(), "MESSAGE", messageId,
+                notificationPreview(actor.tenantId(), groupId, userId, content.trim())));
         return message;
     }
 
@@ -407,8 +403,9 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         audit(actor, "GROUP_MESSAGE_EDITED", messageId, requestId);
         GroupMessage edited = requireMessage(actor, groupId, messageId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> memberIds.forEach(userId -> realtimePublisher.publish(userId,
-                "group.message.updated", edited)));
+        memberIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.message.updated", edited,
+                eventKey("group.message.updated", edited.editedAt(), messageId, userId)));
         return edited;
     }
 
@@ -425,8 +422,8 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         audit(actor, "GROUP_MESSAGE_RECALLED", messageId, requestId);
         GroupMessage recalled = requireMessage(actor, groupId, messageId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> memberIds.forEach(userId -> realtimePublisher.publish(userId,
-                "group.message.recalled", recalled)));
+        memberIds.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
+                "group.message.recalled", recalled, eventKey("group.message.recalled", messageId, userId)));
         return recalled;
     }
 
@@ -610,7 +607,7 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 WHERE tenant_id = ? AND id = ?
                 """, name.trim(), description.trim(), actor.tenantId(), groupId);
         audit(actor, "GROUP_PROFILE_CHANGED", groupId, requestId);
-        publishGroupChangedAfterCommit(actor.tenantId(), groupId);
+        publishGroupChanged(actor.tenantId(), groupId, requestId);
         return summary(actor, groupId);
     }
 
@@ -626,7 +623,7 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 WHERE tenant_id = ? AND id = ?
                 """, muteAll, memberListVisibility.name(), actor.tenantId(), groupId);
         audit(actor, "GROUP_POLICY_CHANGED", groupId, requestId);
-        publishGroupChangedAfterCommit(actor.tenantId(), groupId);
+        publishGroupChanged(actor.tenantId(), groupId, requestId);
         return summary(actor, groupId);
     }
 
@@ -651,7 +648,7 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 """, mutedUntil == null ? null : java.sql.Timestamp.from(mutedUntil), actor.tenantId(), groupId,
                 userId);
         audit(actor, mutedUntil == null ? "GROUP_MEMBER_UNMUTED" : "GROUP_MEMBER_MUTED", groupId, requestId);
-        publishGroupChangedAfterCommit(actor.tenantId(), groupId);
+        publishGroupChanged(actor.tenantId(), groupId, requestId);
         return member(actor, groupId, userId);
     }
 
@@ -681,9 +678,9 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 """, announcementId, actor.tenantId(), groupId, content.trim(), actor.userId());
         audit(actor, "GROUP_ANNOUNCEMENT_PUBLISHED", announcementId, requestId);
         List<UUID> memberIds = activeMemberIds(actor.tenantId(), groupId);
-        afterCommit(() -> memberIds.stream().filter(userId -> !userId.equals(actor.userId())).forEach(userId ->
+        memberIds.stream().filter(userId -> !userId.equals(actor.userId())).forEach(userId ->
                 notificationPublisher.publish(actor.tenantId(), userId, "GROUP_ANNOUNCEMENT", actor.userId(),
-                        "ANNOUNCEMENT", announcementId)));
+                        "ANNOUNCEMENT", announcementId));
         return announcement(actor, groupId, announcementId);
     }
 
@@ -851,9 +848,9 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
                 UUID.class, messageId);
     }
 
-    private void publishGroupChangedAfterCommit(UUID tenantId, UUID groupId) {
+    private void publishGroupChanged(UUID tenantId, UUID groupId, String idempotencyKey) {
         List<UUID> memberIds = activeMemberIds(tenantId, groupId);
-        afterCommit(() -> publishMembershipChanged(memberIds, groupId));
+        publishMembershipChanged(tenantId, memberIds, groupId, idempotencyKey);
     }
 
     private void requireActiveUsers(UUID tenantId, Set<UUID> userIds) {
@@ -886,22 +883,17 @@ public class JdbcGroupService extends GroupService implements GroupMessageCollab
         return muted ? null : content;
     }
 
-    private void publishMembershipChanged(List<UUID> memberIds, UUID groupId) {
-        memberIds.forEach(userId -> realtimePublisher.publish(userId, "group.membership.changed",
-                Map.of("groupId", groupId)));
+    private void publishMembershipChanged(UUID tenantId, List<UUID> memberIds, UUID groupId, String causationKey) {
+        memberIds.forEach(userId -> realtimePublisher.publish(tenantId, userId, "group.membership.changed",
+                Map.of("groupId", groupId), eventKey("group.membership.changed", groupId, causationKey, userId)));
     }
 
     private void audit(AuthPrincipal actor, String eventType, UUID targetId, String requestId) {
         auditLog.append(actor, eventType, "GROUP", targetId, requestId);
     }
 
-    private void afterCommit(Runnable action) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                action.run();
-            }
-        });
+    private String eventKey(Object... parts) {
+        return String.join(":", java.util.Arrays.stream(parts).map(String::valueOf).toList());
     }
 
     private ResponseStatusException notFound() {

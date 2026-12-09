@@ -5,7 +5,6 @@ import com.haochat.file.api.SecureFileAccess;
 import com.haochat.group.api.GroupMessageCollaboration.MessageSnapshot;
 import com.haochat.group.api.GroupMessageCollaboration;
 import com.haochat.identity.AuthPrincipal;
-import com.haochat.messaging.api.RealtimePublisher;
 import com.haochat.notification.api.NotificationPublisher;
 import com.haochat.shared.audit.AuditLogPort;
 import java.time.Instant;

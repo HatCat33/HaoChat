@@ -2,7 +2,11 @@ package com.haochat.messaging;
 
 import com.haochat.identity.AuthPrincipal;
 import com.haochat.identity.UserAccessRevokedEvent;
-import com.haochat.messaging.api.RealtimePublisher;
+import com.haochat.messaging.api.LocalRealtimeDelivery;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.io.IOException;
 import java.util.Set;
 import java.util.UUID;
@@ -16,10 +20,11 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-public class MessagingRealtimeGateway extends TextWebSocketHandler implements RealtimePublisher {
+public class MessagingRealtimeGateway extends TextWebSocketHandler implements LocalRealtimeDelivery {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MessagingRealtimeGateway.class);
 
@@ -27,6 +32,8 @@ public class MessagingRealtimeGateway extends TextWebSocketHandler implements Re
 
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<UUID, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Instant> deliveredEventIds = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<UUID> deliveredEventOrder = new ConcurrentLinkedQueue<>();
 
     public MessagingRealtimeGateway(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -68,11 +75,10 @@ public class MessagingRealtimeGateway extends TextWebSocketHandler implements Re
     }
 
     @Override
-    public void publish(UUID userId, String type, Object payload) {
+    public void deliver(UUID eventId, UUID tenantId, UUID userId, String type, JsonNode payload) {
+        if (eventId == null || tenantId == null || userId == null) return;
         Set<WebSocketSession> userSessions = sessions.getOrDefault(userId, Set.of());
-        if (userSessions.isEmpty()) {
-            return;
-        }
+        if (userSessions.isEmpty() || alreadyDelivered(eventId)) return;
         String body;
         try {
             body = objectMapper.writeValueAsString(new RealtimeEvent(type, payload));
@@ -82,6 +88,10 @@ public class MessagingRealtimeGateway extends TextWebSocketHandler implements Re
             return;
         }
         for (WebSocketSession session : userSessions) {
+            AuthPrincipal principal = principal(session);
+            if (principal == null || !tenantId.equals(principal.tenantId()) || !userId.equals(principal.userId())) {
+                continue;
+            }
             if (!session.isOpen()) {
                 userSessions.remove(session);
                 continue;
@@ -100,6 +110,22 @@ public class MessagingRealtimeGateway extends TextWebSocketHandler implements Re
             }
         }
         if (userSessions.isEmpty()) sessions.remove(userId, userSessions);
+    }
+
+    private boolean alreadyDelivered(UUID eventId) {
+        Instant now = Instant.now();
+        if (deliveredEventIds.putIfAbsent(eventId, now) != null) return true;
+        deliveredEventOrder.add(eventId);
+        Instant cutoff = now.minus(Duration.ofMinutes(10));
+        while (deliveredEventIds.size() > 10_000) {
+            UUID oldest = deliveredEventOrder.poll();
+            if (oldest == null) break;
+            Instant recordedAt = deliveredEventIds.get(oldest);
+            if (recordedAt != null && (recordedAt.isBefore(cutoff) || deliveredEventIds.size() > 10_000)) {
+                deliveredEventIds.remove(oldest, recordedAt);
+            }
+        }
+        return false;
     }
 
     private void disconnect(UUID userId, UUID deviceId, UUID sessionId, CloseStatus status) {
