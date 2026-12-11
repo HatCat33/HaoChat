@@ -77,6 +77,55 @@ class ChatPresentationTest {
         assertEquals("企业单聊", chatHeaderContextWithIdentityTag(false, "企业单聊"))
     }
 
+    @Test
+    fun `chat top bar exposes only existing search and group detail actions`() {
+        assertEquals(listOf("SEARCH"), chatTopBarActions(group = false))
+        assertEquals(listOf("SEARCH", "GROUP_INFO"), chatTopBarActions(group = true))
+    }
+
+    @Test
+    fun `plain messages from the same sender group only inside a five minute same day window`() {
+        val first = message("first", 1, "2026-12-05T01:00:00Z")
+        val withinWindow = message("second", 2, "2026-12-05T01:05:00Z")
+        val outsideWindow = message("third", 3, "2026-12-05T01:11:00Z")
+
+        assertEquals(true, messagesCanShareVisualGroup(first, withinWindow, ZoneId.of("Asia/Shanghai")))
+        assertEquals(false, messagesCanShareVisualGroup(withinWindow, outsideWindow, ZoneId.of("Asia/Shanghai")))
+        assertEquals(false, messagesCanShareVisualGroup(first, withinWindow.copy(senderUserId = "other")))
+        assertEquals(false, messagesCanShareVisualGroup(first, withinWindow.copy(sequence = 4)))
+    }
+
+    @Test
+    fun `special messages and day boundaries always break visual groups`() {
+        val first = message("first", 1, "2026-12-05T15:59:00Z")
+        val nextDay = message("next-day", 2, "2026-12-05T16:01:00Z")
+        val base = message("base", 2, "2026-12-05T15:59:30Z")
+
+        assertEquals(false, messagesCanShareVisualGroup(first, nextDay, ZoneId.of("Asia/Shanghai")))
+        assertEquals(false, messagesCanShareVisualGroup(first, base.copy(important = true)))
+        assertEquals(false, messagesCanShareVisualGroup(first, base.copy(messageType = "FILE")))
+        assertEquals(false, messagesCanShareVisualGroup(first, base.copy(replyToMessageId = "quoted")))
+        assertEquals(false, messagesCanShareVisualGroup(first, base.copy(recalledAt = "2026-12-05T16:00:00Z")))
+    }
+
+    @Test
+    fun `timeline presentation keeps date markers while marking safe continuations`() {
+        val timeline = buildMessageTimelinePresentation(
+            listOf(
+                message("first", 1, "2026-12-05T01:00:00Z"),
+                message("second", 2, "2026-12-05T01:03:00Z"),
+                message("important", 3, "2026-12-05T01:04:00Z").copy(important = true),
+            ),
+            zone = ZoneId.of("Asia/Shanghai"),
+            today = LocalDate.of(2026, 12, 5),
+        )
+
+        assertEquals("今天", timeline.getValue("first").dateLabel)
+        assertEquals(false, timeline.getValue("first").continuation)
+        assertEquals(true, timeline.getValue("second").continuation)
+        assertEquals(false, timeline.getValue("important").continuation)
+    }
+
     private fun message(id: String, sequence: Long, createdAt: String) = ChatMessage(
         id, "conversation", "sender", sequence, "消息", "TEXT", createdAt, null,
     )

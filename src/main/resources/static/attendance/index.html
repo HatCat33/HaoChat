@@ -4,26 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>HaoChat 考勤工作台</title>
-    <style>
-        :root{font-family:Inter,"Microsoft YaHei",sans-serif;color:#17243a;background:#eef3f8}*{box-sizing:border-box}
-        body{margin:0}button,input,select,textarea{font:inherit}button{cursor:pointer;border:0}.hidden{display:none!important}
-        header{background:#123b67;color:#fff;padding:20px 28px;display:flex;justify-content:space-between;gap:20px;align-items:center}
-        header h1{font-size:23px;margin:0 0 5px}header p{margin:0;color:#c9dcec}.nav{display:flex;gap:9px;flex-wrap:wrap}
-        a,.button{display:inline-block;text-decoration:none;background:#e8f0f7;color:#17466f;padding:9px 13px;border-radius:8px;font-weight:650}
-        main{max-width:1280px;margin:22px auto;padding:0 20px 50px;display:grid;gap:18px}.notice{background:#fff5cf;border:1px solid #ead88b;padding:14px;border-radius:10px}
-        .tabs{display:flex;gap:8px;flex-wrap:wrap}.tab.active,.primary{background:#1769aa;color:#fff}.tab{padding:10px 15px;border-radius:8px;background:#dfeaf3;color:#17466f}
-        .panel{display:none}.panel.active{display:grid;gap:18px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-        .card{background:#fff;border:1px solid #dce5ed;border-radius:12px;padding:19px;box-shadow:0 4px 16px rgba(25,50,75,.05)}
-        h2,h3{margin-top:0}h3{font-size:17px}.muted{color:#66798d;line-height:1.55}.form{display:grid;gap:11px}.inline{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.inline>*{flex:1 1 150px}
-        label{display:grid;gap:6px;font-weight:650}input,select,textarea{border:1px solid #b9c7d5;border-radius:8px;padding:9px 11px;min-width:0;background:#fff;color:inherit}textarea{min-height:76px;resize:vertical}
-        button.primary,.danger,.secondary{padding:10px 14px;border-radius:8px;font-weight:700}.secondary{background:#e8f0f7;color:#17466f}.danger{background:#a52c2c;color:#fff}
-        .list{display:grid;gap:9px;margin-top:12px}.row{border:1px solid #dce5ed;border-radius:9px;padding:12px;display:flex;justify-content:space-between;gap:12px;align-items:center}.row-main{min-width:0}.row strong,.row small{display:block}.row small{color:#687b8f;margin-top:5px;line-height:1.45}.actions{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}
-        .metric-grid{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:10px}.metric{background:#f4f8fb;border-radius:9px;padding:13px}.metric strong{font-size:22px;display:block}.metric span{font-size:12px;color:#60758a}
-        .status{padding:3px 8px;border-radius:10px;background:#e8f0f7;color:#315f83;font-size:12px;white-space:nowrap}.status.APPROVED{background:#dff3e7;color:#216441}.status.REJECTED,.status.CANCELLED{background:#f8dfdf;color:#8d2424}
-        #message{position:sticky;top:10px;z-index:5;padding:12px 15px;border-radius:9px;color:#fff;background:#a52c2c;white-space:pre-wrap}.success{background:#237346!important}
-        .empty{padding:22px;text-align:center;color:#718196}.checkbox{display:flex;grid-template-columns:auto 1fr;align-items:center;gap:8px}.checkbox input{width:18px;height:18px}
-        @media(max-width:800px){header{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.metric-grid{grid-template-columns:repeat(2,1fr)}.row{align-items:flex-start;flex-direction:column}.actions{justify-content:flex-start}}
-    </style>
+    <link rel="stylesheet" href="/assets/haochat-design.css">
+    <style>#message{position:sticky;top:10px;z-index:5;white-space:pre-wrap}</style>
 </head>
 <body>
 <header><div><h1>考勤工作台</h1><p id="identity">正在读取当前登录账号…</p></div><nav class="nav"><a href="/chat">返回聊天</a><a id="enterpriseLink" class="hidden" href="/admin/enterprise">企业管理</a></nav></header>

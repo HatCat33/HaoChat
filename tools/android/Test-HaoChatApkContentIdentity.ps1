@@ -97,7 +97,8 @@ if ([string]::IsNullOrWhiteSpace($AndroidSdk)) {
     $AndroidSdk = Resolve-HaoChatAndroidSdk
 }
 if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
-    $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-apk-identity') (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-apk-identity') (Get-Date -Format 'yyyyMMdd-HHmmss')
 }
 
 $apkSigner = Resolve-BuildTool -SdkRoot $AndroidSdk -FileName 'apksigner.bat'

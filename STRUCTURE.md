@@ -240,6 +240,29 @@ clients/android
 └─ core-sync/   不依赖 Android 的有序游标、去重和重连退避核心
 ```
 
+`app/src/main/kotlin/com/haochat/mobile/ui/` 按页面与展示职责拆分：
+
+| 文件/模块 | 职责 |
+|---|---|
+| `HaoChatApp.kt` | 应用壳、登录入口、主页栏目路由和栏目标题；不得承载业务详情页或通用视觉组件 |
+| `HaoChatDesignSystem.kt` | 主题无关的尺寸、状态、标题、摘要卡、头像、空状态、资料行和自适应主导航组件 |
+| `ConversationScreen.kt` / `ConversationPresentation.kt` | 会话首页、五类筛选、会话排序、状态标签和空状态展示 |
+| `ChatScreen.kt` / `ChatComponents.kt` / `ChatPresentation.kt` | 单聊/群聊头部、消息列表、消息卡、输入区、快捷工具、提及、协作动作、转发、引用、重要消息与文件消息展示 |
+| `MessageCollaborationPresentation.kt` / `ReplyPresentation.kt` | 消息动作、状态、结构化提及、回复引用定位与可访问性纯展示规则 |
+| `MessageDiscoveryScreen.kt` | 企业消息搜索、当前会话范围、收藏、分类和原消息安全定位 |
+| `HomeHeaderPresentation.kt` | 手机端企业消息头部的企业名、本人身份、连接状态和顶部动作纯展示模型 |
+| `FileMessagePresentation.kt` | 聊天受控文件的类型、大小、版本、动作权限和读屏文案纯展示模型 |
+| `DirectoryScreen.kt` / `DirectoryPresentation.kt` | 企业通讯录、组织树、成员资料和目录展示模型 |
+| `WorkbenchScreen.kt` / `WorkspacePresentationModels.kt` | 工作台入口、跨业务摘要和复用的展示数据结构 |
+| `ProfileScreen.kt` / `DeviceSecurityScreen.kt` | 本人企业身份、主题偏好、会话和设备安全操作 |
+| `ApprovalCenterScreen.kt` | 审批队列、申请提交、详情、轨迹和既有授权动作编排 |
+| `AttendanceCenterScreen.kt` | 今日考勤、月历、请假/补卡申请与结果展示 |
+| `FileLibraryScreen.kt` | 受控文件库、详情、版本、权限和生命周期操作 |
+| `NotificationCenterScreen.kt` / `AnnouncementCenterScreen.kt` | 应用内通知、群公告筛选、摘要和确认操作 |
+| `FileTransferSupport.kt` | 聊天、审批附件和文件库共用的文件名读取、上传/预览/下载大小边界和受控缓存预览 |
+
+页面模块只能调用 `MainViewModel` 的公开意图方法和展示模型，不直接访问网络、数据库或其他模块内部实现。文件权限仍由服务端逐动作授权；`FileTransferSupport.kt` 只负责本机流量边界和受控文件打开，不授予任何业务权限。
+
 `core-sync` 不得依赖 Activity、Android 存储或具体网络库，以保留未来 iOS/桌面适配边界。`app` 只能通过现有版本化 REST/WebSocket 契约访问服务端，不直连数据库。访问令牌不得进入 URL；本机长期凭据必须由 Android Keystore 加密。
 
 需求事实来源位于：
@@ -259,6 +282,7 @@ tools
 │  ├─ Invoke-HaoChatCodex.ps1          无人值守调用 Codex
 │  └─ codex-orchestrator-prompt.md      自动编排状态机和交付容量规则
 ├─ android/
+│  ├─ Export-HaoChatIterationScreenshot.ps1   仅当前台为 HaoChat 时导出迭代截图、设备/版本清单和截图说明
 │  ├─ Invoke-HaoChatAndroidCompatibility.ps1   API 26–35 安装、启动和日志兼容巡检
 │  ├─ Invoke-HaoChatAdaptiveSmoke.ps1           尺寸、方向、字体和无障碍自适应矩阵
 │  ├─ Invoke-HaoChatTalkBackProbe.ps1           仅模拟器 TalkBack 运行环境探测

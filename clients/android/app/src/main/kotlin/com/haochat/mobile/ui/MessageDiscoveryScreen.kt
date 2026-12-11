@@ -3,6 +3,8 @@ package com.haochat.mobile.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -22,6 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,17 +42,41 @@ import java.time.format.DateTimeFormatter
 
 internal data class DiscoverySummary(val direct: Int, val groups: Int, val files: Int)
 internal data class DiscoverySection(val code: String, val title: String, val items: List<MessageDiscoveryItem>)
+internal data class DiscoveryScopePresentation(val title: String, val description: String, val scoped: Boolean)
+
+internal fun discoveryScopePresentation(
+    conversationId: String?,
+    group: Boolean?,
+    scopeTitle: String?,
+): DiscoveryScopePresentation = if (conversationId != null && group != null) {
+    DiscoveryScopePresentation(
+        title = scopeTitle?.takeIf(String::isNotBlank) ?: "当前会话",
+        description = "仅查当前${if (group) "群聊" else "单聊"}的可见记录",
+        scoped = true,
+    )
+} else DiscoveryScopePresentation("企业消息查找", "检索当前账号有权查看的单聊、群聊与文件消息", false)
+
+internal fun discoveryItemAccessibilityLabel(item: MessageDiscoveryItem): String = buildList {
+    add(if (item.messageType == "FILE") "文件消息" else if (item.group) "群聊消息" else "单聊消息")
+    add(messageDiscoveryText(item))
+    add("点击回到原会话")
+}.joinToString("，")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageDiscoveryScreen(state: MainUiState, viewModel: MainViewModel) {
     BackHandler(onBack = viewModel::closeMessageDiscovery)
     var filter by rememberSaveable(state.messageDiscoveryView) { mutableStateOf("ALL") }
+    val scope = discoveryScopePresentation(
+        state.messageDiscoveryConversationId,
+        state.messageDiscoveryConversationGroup,
+        state.messageDiscoveryScopeTitle,
+    )
     Surface(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("搜索与收藏") },
+                    title = { Text(if (scope.scoped) "查找当前聊天" else "企业消息查找") },
                     navigationIcon = {
                         IconButton(viewModel::closeMessageDiscovery) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -63,13 +93,20 @@ internal fun MessageDiscoveryScreen(state: MainUiState, viewModel: MainViewModel
             Column(Modifier.fillMaxSize().padding(padding)) {
                 if (state.messageDiscoveryConversationId != null) {
                     ListItem(
-                        headlineContent = { Text(state.messageDiscoveryScopeTitle ?: "当前会话") },
-                        supportingContent = { Text("仅查当前${if (state.messageDiscoveryConversationGroup == true) "群聊" else "单聊"}的可见记录") },
+                        headlineContent = { Text(scope.title) },
+                        supportingContent = { Text(scope.description) },
                         leadingContent = { Icon(Icons.Default.Search, null) },
                         trailingContent = {
                             TextButton(viewModel::clearMessageDiscoveryScope) { Text("查全部") }
                         },
                         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    )
+                } else {
+                    Text(
+                        scope.description,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 TabRow(selectedTabIndex = state.messageDiscoveryView.ordinal) {
@@ -151,7 +188,10 @@ private fun DiscoveryFilterBar(
     onSelect: (String) -> Unit,
     items: List<MessageDiscoveryItem>,
 ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         discoveryFilters().forEach { option ->
             FilterChip(
                 selected = selected == option.first,
@@ -202,7 +242,12 @@ private fun DiscoveryItems(
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp))
             }
             items(section.items, key = { "${it.group}-${it.messageId}" }) { item ->
-                Card(Modifier.fillMaxWidth().clickable { onOpen(item) }) {
+                Card(
+                    Modifier.fillMaxWidth().semantics {
+                        contentDescription = discoveryItemAccessibilityLabel(item)
+                        role = Role.Button
+                    }.clickable { onOpen(item) },
+                ) {
                     ListItem(
                         headlineContent = {
                             Text(messageDiscoveryText(item), maxLines = 3, overflow = TextOverflow.Ellipsis)

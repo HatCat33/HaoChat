@@ -25,6 +25,23 @@ internal fun messageActionAccessibilityLabel(message: ChatMessage, mine: Boolean
     if (message.editedAt != null) add("已编辑")
 }.joinToString("，")
 
+internal fun messageBubbleAccessibilityLabel(
+    message: ChatMessage,
+    mine: Boolean,
+    currentUserId: String? = null,
+): String = buildList {
+    add(if (mine) "自己的消息" else "${message.senderDisplayName ?: "群成员"}的消息")
+    if (message.recalledAt != null) add("已撤回")
+    else add(when (message.messageType) {
+        "FILE" -> "文件消息"
+        else -> "文本消息"
+    })
+    if (message.important) add("重要消息")
+    if (message.replyToMessageId != null) add("包含回复引用")
+    messageMentionPresentation(message, currentUserId)?.let { add(it.label) }
+    if (message.editedAt != null) add("已编辑")
+}.joinToString("，")
+
 internal fun groupMemberAccessibilityLabel(
     member: GroupMember,
     isSelf: Boolean,

@@ -13,7 +13,8 @@ if ([string]::IsNullOrWhiteSpace($AndroidSdk)) {
 }
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $adb = Join-Path $AndroidSdk 'platform-tools\adb.exe'
-$evidenceRoot = Join-Path (Join-Path $repositoryRoot 'target\android-adaptive') (Get-Date -Format 'yyyyMMdd-HHmmss')
+$localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+$evidenceRoot = Join-Path (Join-Path $localDataRoot 'test-results\android-adaptive') (Get-Date -Format 'yyyyMMdd-HHmmss')
 $accessibilityAuditScript = Join-Path $PSScriptRoot 'Test-HaoChatUiAccessibility.ps1'
 if (-not (Test-Path -LiteralPath $adb -PathType Leaf)) { throw "adb was not found: $adb" }
 

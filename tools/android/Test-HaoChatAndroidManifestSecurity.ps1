@@ -11,7 +11,10 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $DebugManifestPath) { $DebugManifestPath = Join-Path $repositoryRoot 'clients\android\app\build\intermediates\merged_manifests\debug\processDebugManifest\AndroidManifest.xml' }
 if (-not $ReleaseManifestPath) { $ReleaseManifestPath = Join-Path $repositoryRoot 'clients\android\app\build\intermediates\merged_manifests\release\processReleaseManifest\AndroidManifest.xml' }
 if (-not $RulesPath) { $RulesPath = Join-Path $repositoryRoot 'clients\android\app\src\main\res\xml\data_extraction_rules.xml' }
-if (-not $EvidenceDirectory) { $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-manifest-security') (Get-Date -Format 'yyyyMMdd-HHmmss') }
+if (-not $EvidenceDirectory) {
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-manifest-security') (Get-Date -Format 'yyyyMMdd-HHmmss')
+}
 New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
 
 $inputPaths = @($DebugManifestPath, $ReleaseManifestPath, $RulesPath)

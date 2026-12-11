@@ -37,6 +37,14 @@ class AttendancePresentationTest {
     }
 
     @Test
+    fun `month navigation only moves forward from history and compact summary stays factual`() {
+        assertEquals(true, attendanceCanMoveToNextMonth("2026-11", java.time.YearMonth.of(2026, 12)))
+        assertEquals(false, attendanceCanMoveToNextMonth("2026-12", java.time.YearMonth.of(2026, 12)))
+        assertEquals(false, attendanceCanMoveToNextMonth("invalid", java.time.YearMonth.of(2026, 12)))
+        assertEquals("月度结果由服务端生成，未返回不等于异常", attendanceMonthCompactSummary(null))
+    }
+
+    @Test
     fun `location request strategy keeps legacy support bounded below api 30`() {
         assertEquals(LocationRequestStrategy.LEGACY_SINGLE_UPDATE, locationRequestStrategy(26))
         assertEquals(LocationRequestStrategy.LEGACY_SINGLE_UPDATE, locationRequestStrategy(29))

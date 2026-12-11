@@ -16,7 +16,7 @@ internal fun minimumPrimaryActionHeight(fontScale: Float): Int = when {
 }
 
 internal fun messageBubbleMaxWidth(widthDp: Int, groupMessageWithAvatar: Boolean): Int {
-    val horizontalReserve = if (groupMessageWithAvatar) 92 else 56
+    val horizontalReserve = if (groupMessageWithAvatar) 86 else 48
     val available = (widthDp - horizontalReserve).coerceAtLeast(200)
     return minOf(420, available)
 }

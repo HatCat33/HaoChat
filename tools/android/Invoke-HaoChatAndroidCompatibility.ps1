@@ -24,7 +24,8 @@ $adb = Join-Path $AndroidSdk 'platform-tools\adb.exe'
 $emulator = Join-Path $AndroidSdk 'emulator\emulator.exe'
 $accessibilityAuditScript = Join-Path $PSScriptRoot 'Test-HaoChatUiAccessibility.ps1'
 $avdHome = Join-Path $env:USERPROFILE '.android\avd'
-$evidenceRoot = Join-Path (Join-Path $repositoryRoot 'target\android-compatibility') (Get-Date -Format 'yyyyMMdd-HHmmss')
+$localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+$evidenceRoot = Join-Path (Join-Path $localDataRoot 'test-results\android-compatibility') (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 foreach ($required in @($adb, $emulator, $ApkPath)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {

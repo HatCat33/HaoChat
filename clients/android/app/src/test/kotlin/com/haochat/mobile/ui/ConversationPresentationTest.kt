@@ -42,6 +42,10 @@ class ConversationPresentationTest {
             listOf("direct"),
             buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.UNREAD, "").map { it.id },
         )
+        assertEquals(
+            listOf("group"),
+            buildConversationList(listOf(direct), listOf(pinnedGroup), ConversationFilter.PINNED, "").map { it.id },
+        )
         val now = ZonedDateTime.of(2026, 12, 4, 20, 0, 0, 0, ZoneId.of("Asia/Shanghai"))
         assertEquals("19:30", formatConversationTime("2026-12-04T11:30:00Z", now))
         assertEquals("昨天", formatConversationTime("2026-12-03T12:00:00Z", now))
@@ -54,11 +58,13 @@ class ConversationPresentationTest {
     fun `filter counts and empty states explain the active view`() {
         val counts = conversationFilterCounts(listOf(direct), listOf(pinnedGroup))
         assertEquals(2, counts.getValue(ConversationFilter.ALL))
+        assertEquals(1, counts.getValue(ConversationFilter.PINNED))
         assertEquals(1, counts.getValue(ConversationFilter.UNREAD))
         assertEquals(1, counts.getValue(ConversationFilter.DIRECT))
         assertEquals(1, counts.getValue(ConversationFilter.GROUP))
 
         assertEquals("没有未读消息", conversationEmptyState(ConversationFilter.UNREAD, false).title)
+        assertEquals("暂无置顶会话", conversationEmptyState(ConversationFilter.PINNED, false).title)
         assertEquals("可从通讯录选择同事发起会话",
             conversationEmptyState(ConversationFilter.DIRECT, false).description)
         assertEquals("没有匹配的会话", conversationEmptyState(ConversationFilter.GROUP, true).title)
@@ -112,5 +118,27 @@ class ConversationPresentationTest {
         assertEquals("7", conversationUnreadBadge(7, muted = false))
         assertEquals("99+", conversationUnreadBadge(120, muted = false))
         assertEquals("•", conversationUnreadBadge(120, muted = true))
+    }
+
+    @Test
+    fun `compact inbox copy prioritizes unread work without inventing status`() {
+        val unread = ConversationInboxSummary(12, 3, 2, 1)
+        assertEquals("12 条未读 · 3 个会话", conversationInboxHeadline(unread))
+        assertEquals("企业消息 · 1 个免打扰 · 服务端权限生效", conversationInboxSupportingText(unread))
+
+        val pinnedOnly = ConversationInboxSummary(0, 0, 2, 0)
+        assertEquals("消息已读完 · 2 个置顶", conversationInboxHeadline(pinnedOnly))
+        assertEquals("企业消息 · 服务端权限生效", conversationInboxSupportingText(pinnedOnly))
+    }
+
+    @Test
+    fun `conversation action panel only exposes supported preferences`() {
+        val item = buildConversationList(listOf(direct), emptyList(), ConversationFilter.ALL, "").single()
+        assertEquals(listOf("PIN", "MUTE"), conversationActionPresentations(item).map { it.id })
+        assertEquals(listOf("置顶会话", "消息免打扰"), conversationActionPresentations(item).map { it.label })
+
+        val selected = item.copy(pinned = true, muted = true, unreadCount = 120)
+        assertEquals(listOf("取消置顶", "开启通知"), conversationActionPresentations(selected).map { it.label })
+        assertEquals("企业单聊 · 99 条未读 · 已置顶 · 已免打扰", conversationActionSummary(selected))
     }
 }

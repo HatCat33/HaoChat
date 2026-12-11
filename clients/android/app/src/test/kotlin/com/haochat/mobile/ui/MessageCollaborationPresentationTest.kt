@@ -11,6 +11,7 @@ class MessageCollaborationPresentationTest {
     @Test
     fun `important and edited states remain visible together`() {
         assertEquals(listOf("重要", "已编辑"), messageStatusLabels(message(important = true, edited = true)))
+        assertEquals(listOf("已编辑"), messageFooterStatusLabels(message(important = true, edited = true)))
     }
 
     @Test
@@ -55,6 +56,65 @@ class MessageCollaborationPresentationTest {
     }
 
     @Test
+    fun `message action panel exposes only valid existing operations`() {
+        val ownText = message()
+        assertEquals(
+            listOf("REPLY", "FORWARD", "FAVORITE", "EDIT", "RECALL"),
+            messageActionPresentations(ownText, "sender", favorite = false, replyShownDirectly = false).map { it.id },
+        )
+        assertEquals(
+            listOf("FORWARD", "FAVORITE"),
+            messageActionPresentations(ownText, "other", favorite = true, replyShownDirectly = true).map { it.id },
+        )
+        assertEquals(
+            emptyList(),
+            messageActionPresentations(
+                ownText.copy(recalledAt = "2026-12-05T10:01:00Z"),
+                "sender",
+                favorite = false,
+                replyShownDirectly = false,
+            ),
+        )
+        assertTrue(messageActionPresentations(ownText, "sender", false, false).last().destructive)
+    }
+
+    @Test
+    fun `message action panel summary avoids internal identifiers`() {
+        val mine = messageActionPanelSummary(message(), mine = true)
+        val peer = messageActionPanelSummary(
+            message().copy(messageType = "FILE", senderDisplayName = "陈晓"),
+            mine = false,
+        )
+        assertTrue(mine.startsWith("我发送的消息 · 文本 · "))
+        assertTrue(peer.startsWith("陈晓 · 文件 · "))
+        assertFalse(mine.contains("message"))
+        assertFalse(peer.contains("conversation"))
+    }
+
+    @Test
+    fun `message footer exposes durable state without repeating important label`() {
+        val editedFile = message(important = true, edited = true).copy(messageType = "FILE")
+        assertEquals(listOf("已编辑", "已收藏", "受控文件"), messageFooterStatusLabels(editedFile, favorite = true))
+        assertEquals(
+            "已编辑，已收藏，受控文件，2/4 人已确认",
+            messageFooterAccessibilityLabel(editedFile, true, confirmation(confirmed = false)),
+        )
+        assertEquals(null, messageFooterAccessibilityLabel(message(), false, null))
+        assertEquals(emptyList(), messageFooterStatusLabels(message().copy(recalledAt = "2026-12-05T10:01:00Z"), true))
+    }
+
+    @Test
+    fun `mention state relies on structured fields instead of parsing body text`() {
+        assertEquals(MessageMentionPresentation("@所有人", true), messageMentionPresentation(message().copy(mentionAll = true), "me"))
+        assertEquals(MessageMentionPresentation("@我", true), messageMentionPresentation(message().copy(mentionedUserIds = listOf("me")), "me"))
+        assertEquals(MessageMentionPresentation("提及 2 人", false),
+            messageMentionPresentation(message().copy(mentionedUserIds = listOf("u2", "u3")), "me"))
+        assertEquals(null, messageMentionPresentation(message().copy(content = "普通正文 @我"), "me"))
+        assertEquals(null, messageMentionPresentation(
+            message().copy(mentionAll = true, recalledAt = "2026-12-05T10:01:00Z"), "me"))
+    }
+
+    @Test
     fun `focused message index follows the reverse layout order`() {
         val messages = listOf(
             message().copy(id = "old", sequence = 1),
@@ -84,6 +144,22 @@ class MessageCollaborationPresentationTest {
         assertFalse(composerSendEnabled("工作消息", messageSending = false, fileReading = true))
         assertEquals("6/4000", messageDraftCounter("工作消息内容"))
         assertEquals("4000/4000", messageDraftCounter("x".repeat(4001)))
+        assertFalse(shouldShowMessageDraftCounter("短消息"))
+        assertTrue(shouldShowMessageDraftCounter("x".repeat(3600)))
+    }
+
+    @Test
+    fun `composer tools match real direct and group capabilities`() {
+        assertEquals(
+            listOf("FILE", "IMPORTANT"),
+            composerToolPresentations(group = false, fileReading = false, important = false).map { it.id },
+        )
+        val groupTools = composerToolPresentations(group = true, fileReading = true, important = true)
+        assertEquals(listOf("FILE", "IMPORTANT", "MENTION", "SEARCH", "GROUP_INFO"), groupTools.map { it.id })
+        assertFalse(groupTools.first().enabled)
+        assertTrue(groupTools[1].selected)
+        assertEquals("展开聊天工具，1 项已启用", composerToolsAccessibilityLabel(false, 1))
+        assertEquals("收起聊天工具", composerToolsAccessibilityLabel(true, 0))
     }
 
     private fun message(important: Boolean = false, edited: Boolean = false) = ChatMessage(

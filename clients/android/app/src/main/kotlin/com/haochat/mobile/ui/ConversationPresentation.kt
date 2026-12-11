@@ -30,6 +30,39 @@ data class ConversationInboxSummary(
 )
 data class ConversationSearchScope(val title: String, val description: String)
 data class ConversationTag(val text: String, val emphasized: Boolean = false)
+data class ConversationActionPresentation(val id: String, val label: String)
+
+fun conversationActionPresentations(item: ConversationListItem): List<ConversationActionPresentation> = listOf(
+    ConversationActionPresentation("PIN", if (item.pinned) "取消置顶" else "置顶会话"),
+    ConversationActionPresentation("MUTE", if (item.muted) "开启通知" else "消息免打扰"),
+)
+
+fun conversationActionSummary(item: ConversationListItem): String = buildList {
+    add(if (item.group) "内部群" else "企业单聊")
+    item.unreadCount.takeIf { it > 0 }?.let { add("${it.coerceAtMost(99)} 条未读") }
+    if (item.pinned) add("已置顶")
+    if (item.muted) add("已免打扰")
+}.joinToString(" · ")
+
+fun conversationInboxHeadline(summary: ConversationInboxSummary): String = when {
+    summary.unreadMessages > 0 -> "${summary.unreadMessages} 条未读 · ${summary.unreadConversations} 个会话"
+    summary.pinnedConversations > 0 -> "消息已读完 · ${summary.pinnedConversations} 个置顶"
+    else -> "消息已全部查看"
+}
+
+fun conversationInboxSupportingText(summary: ConversationInboxSummary): String = buildList {
+    add("企业消息")
+    if (summary.mutedConversations > 0) add("${summary.mutedConversations} 个免打扰")
+    add("服务端权限生效")
+}.joinToString(" · ")
+
+internal fun filterLabel(filter: ConversationFilter): String = when (filter) {
+    ConversationFilter.ALL -> "全部"
+    ConversationFilter.PINNED -> "置顶"
+    ConversationFilter.UNREAD -> "未读"
+    ConversationFilter.DIRECT -> "单聊"
+    ConversationFilter.GROUP -> "群聊"
+}
 
 fun conversationTags(item: ConversationListItem): List<ConversationTag> = buildList {
     if (item.group) add(ConversationTag("内部群", emphasized = true))
@@ -63,6 +96,7 @@ fun conversationFilterCounts(
     groups: List<GroupConversation>,
 ): Map<ConversationFilter, Int> = mapOf(
     ConversationFilter.ALL to conversations.size + groups.size,
+    ConversationFilter.PINNED to conversations.count { it.pinned } + groups.count { it.pinned },
     ConversationFilter.UNREAD to conversations.count { it.unreadCount > 0 } + groups.count { it.unreadCount > 0 },
     ConversationFilter.DIRECT to conversations.size,
     ConversationFilter.GROUP to groups.size,
@@ -72,6 +106,7 @@ fun conversationEmptyState(filter: ConversationFilter, hasQuery: Boolean): Conve
     if (hasQuery) return ConversationEmptyState("没有匹配的会话", "请尝试其他关键词")
     return when (filter) {
         ConversationFilter.ALL -> ConversationEmptyState("暂无会话", "新的工作消息会显示在这里")
+        ConversationFilter.PINNED -> ConversationEmptyState("暂无置顶会话", "可在会话操作中置顶重要协作")
         ConversationFilter.UNREAD -> ConversationEmptyState("没有未读消息", "当前消息都已处理")
         ConversationFilter.DIRECT -> ConversationEmptyState("暂无单聊", "可从通讯录选择同事发起会话")
         ConversationFilter.GROUP -> ConversationEmptyState("暂无群聊", "加入的内部群会显示在这里")
@@ -117,6 +152,7 @@ fun buildConversationList(
         .filter {
             when (filter) {
                 ConversationFilter.ALL -> true
+                ConversationFilter.PINNED -> it.pinned
                 ConversationFilter.UNREAD -> it.unreadCount > 0
                 ConversationFilter.DIRECT -> !it.group
                 ConversationFilter.GROUP -> it.group

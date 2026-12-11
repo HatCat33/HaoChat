@@ -3,7 +3,10 @@ param([string]$EvidenceDirectory)
 
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-if (-not $EvidenceDirectory) { $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-quality-gates') (Get-Date -Format 'yyyyMMdd-HHmmss') }
+if (-not $EvidenceDirectory) {
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-quality-gates') (Get-Date -Format 'yyyyMMdd-HHmmss')
+}
 New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
 $stages = @()
 

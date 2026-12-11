@@ -16,11 +16,27 @@ if (-not $BuildGradlePath) { $BuildGradlePath = Join-Path $repositoryRoot 'clien
 if (-not $DebugBuildConfigPath) { $DebugBuildConfigPath = Join-Path $repositoryRoot 'clients\android\app\build\generated\source\buildConfig\debug\com\haochat\mobile\BuildConfig.java' }
 if (-not $ReleaseBuildConfigPath) { $ReleaseBuildConfigPath = Join-Path $repositoryRoot 'clients\android\app\build\generated\source\buildConfig\release\com\haochat\mobile\BuildConfig.java' }
 if (-not $DebugBuildConfigDexPath) {
-    $DebugBuildConfigDexPath = Get-ChildItem -Recurse -File (Join-Path $repositoryRoot 'clients\android\app\build\intermediates\project_dex_archive\debug') -Filter 'BuildConfig.dex' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+    $debugDexCandidates = Get-ChildItem -Recurse -File (Join-Path $repositoryRoot 'clients\android\app\build\intermediates\project_dex_archive\debug') -Filter 'BuildConfig.dex' -ErrorAction SilentlyContinue
+    if ($debugDexCandidates) {
+        $generatedDebugConfig = Join-Path $repositoryRoot 'clients\android\app\build\generated\source\buildConfig\debug\com\haochat\mobile\BuildConfig.java'
+        $generatedEndpoint = if (Test-Path -LiteralPath $generatedDebugConfig) {
+            $generatedContent = Get-Content -Raw -LiteralPath $generatedDebugConfig
+            if ($generatedContent -match 'API_BASE_URL\s*=\s*"([^"]+)"') { $matches[1] } else { $null }
+        } else { $null }
+        $DebugBuildConfigDexPath = @($debugDexCandidates | Where-Object {
+            -not $generatedEndpoint -or [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains($generatedEndpoint)
+        } | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName)
+        if (-not $DebugBuildConfigDexPath) {
+            $DebugBuildConfigDexPath = $debugDexCandidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
 }
 
 if (-not $ReleaseDexPath) { $ReleaseDexPath = Join-Path $repositoryRoot 'clients\android\app\build\intermediates\dex\release\minifyReleaseWithR8\classes.dex' }
-if (-not $EvidenceDirectory) { $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-secret-logging') (Get-Date -Format 'yyyyMMdd-HHmmss') }
+if (-not $EvidenceDirectory) {
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-secret-logging') (Get-Date -Format 'yyyyMMdd-HHmmss')
+}
 New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
 
 $requiredPaths = @($SourceRoot, $BuildGradlePath, $DebugBuildConfigPath, $ReleaseBuildConfigPath, $DebugBuildConfigDexPath, $ReleaseDexPath)

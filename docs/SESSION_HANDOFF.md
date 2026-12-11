@@ -1,109 +1,88 @@
 # HaoChat 最新会话交接
 
-- 建议新会话名称：`HaoChat-Android-真机演示企业-20261209`
-- 更新时间：2026-12-09 16:57（Asia/Shanghai）
-- 当前编排状态：`HC_LOCAL_DEMO_001_READY_FOR_USER_DEVICE_TEST`
+- 建议会话名称：`HaoChat-Android消息连续性-UX283-UX366-20261210`
+- 更新时间：2026-12-10 09:25（Asia/Shanghai）
+- 当前目标：UX283–UX366 已通过 WorkBuddy 独立验收，并已在授权 Android 模拟器完成登录后核心页面视觉走查与截图交付；Android 是主要使用端，Web 仅用于企业后台管理。
 - 项目目录：`F:\HaoChat`
-- 需求资料目录：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件`
+- 正确需求资料目录：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件`
+- 仓库外日志与证据：`F:\HaoChat-LocalData`
 
 ## 当前准确状态
 
-- Git 分支 `master`，HEAD 与 `origin/master` 均为 `0f6f23570d6dfa62acfc844545c09bd2a3eec0a4`。工作区保留服务端可靠性、Android、测试和文档累计变更，未提交、未推送、未发布；`clients/android/` 仍整体未跟踪。
-- 最新正式 WorkBuddy 报告为 `docs/reports/HC-DAY-20261209-ANDROID-ACCEPTANCE-PACK-UX163-UX168-ACCEPTANCE-2026-12-09.md`，结论 `PASS`；它仅关闭 UX163–UX168 资料完整性闸门，不代表 UX91–UX168 产品实现整体通过。无必须修复项，历史报告和用户审核记录未修改。
-- PASS 后已连续完成十三个安全闭环：
-  - `HC-DAY-20261209-ANDROID-A11Y-COMPAT-UX91-UX96`
-  - `HC-DAY-20261209-ANDROID-WINDOW-LINT-UX97-UX102`
-  - `HC-DAY-20261209-ANDROID-UI-AUDIT-UX103-UX108`
-  - `HC-DAY-20261209-ANDROID-ADAPTIVE-AUDIT-UX109-UX114`
-  - `HC-DAY-20261209-ANDROID-PREFERENCES-UX115-UX120`
-  - `HC-DAY-20261209-ANDROID-COMPAT-RUNNER-UX121-UX126`
-  - `HC-DAY-20261209-ANDROID-LINT-GATE-UX127-UX132`
-  - `HC-DAY-20261209-ANDROID-LOCATION-COMPAT-UX133-UX138`
-  - `HC-DAY-20261209-ANDROID-MANIFEST-GATE-UX139-UX144`
-  - `HC-DAY-20261209-ANDROID-SECRET-LOG-GATE-UX145-UX150`
-  - `HC-DAY-20261209-ANDROID-QUALITY-RUNNER-UX151-UX156`
-  - `HC-DAY-20261209-ANDROID-STORAGE-GATE-UX157-UX162`
-  - `HC-DAY-20261209-ANDROID-ACCEPTANCE-PACK-UX163-UX168`
-- 新增 `HC-LOCAL-DEMO-001` 本地体验闭环：只通过既有 API 创建 `demo-1`、`admin-x`（TENANT_ADMIN）和 `person-x`（MEMBER），未新增接口、迁移、角色或权限类型。
-- 已在用户明确授权的真机 `81953018` 上仅操作 `com.haochat.mobile`：覆盖安装当前 Debug APK并保留旧应用数据；未访问其他应用或私人数据。
-- 未进入 Windows、iOS、音视频、生产签名或生产发布。
+- Git 分支：`master`；HEAD `b8ecb20284bd08456c803a5fe91bdd749287bbb0`，相对 `origin/master` 超前 1 个提交。
+- 工作区包含 UX169–UX366 的未提交成果；未自动提交、未推送、未发布。
+- 最新正式 WorkBuddy 报告为 `docs/reports/HC-DAY-20261210-ANDROID-MESSAGE-CONTINUITY-UX283-UX366-ACCEPTANCE-2026-12-10.md`，结论 PASS；仅关闭 UX283–UX366 Android 客户端合并验收，不构成生产发布批准。
+- 没有新增未被后续 PASS 覆盖的产品 FAIL；WorkBuddy 报告保留 R-32～R-37 一般风险，其中设备 UI 未独立重放已由本次模拟器补充走查提供开发侧视觉证据，但不修改历史报告结论。
+- 最新合并验收边界：
+  - `HC-DAY-20261210-ANDROID-MOBILE-EXPERIENCE-UX199-UX282`
+  - `HC-DAY-20261210-ANDROID-MESSAGE-CONTINUITY-UX283-UX366`
 
-## 本轮完成内容
+## 本轮已完成：UX283–UX366
 
-- 日期详情关闭按钮改为共享 48dp 最小触控目标，并增加自动化断言。
-- 兼容脚本参数扩展为 API 26–35，新增按 adb/emulator/system-images 能力解析多个 SDK 根目录。
-- TalkBack 模拟器探测可验证服务 Bound 与触摸探索，并在结束后恢复辅助功能状态。
-- 新增 APK 内容身份脚本：逐 ZIP 条目 SHA-256、签名证书和 16 KiB zipalign；交付/重建 Debug 包 139/139 条目一致，证书/对齐一致，文件 SHA 不同。
-- Compose 主页导航、会话标签和消息气泡改用真实窗口容器尺寸；“回到最新”改用派生状态；通知权限调用具备显式 API 33 平台保护。
-- Lint 从 18 Warning 降为 13 Warning，关闭 3 个窗口尺寸、1 个高频滚动和 1 个通知权限警告；0 Error。
-- 新增 UIAutomator 基础无障碍审计：48dp、输入标签、密码语义、关键文本、JSON/CSV 和失败退出码。
-- 自适应脚本接入无障碍审计，支持 UIAutomator 三次重试、滚动视口裁剪识别、必要时自动滚动复验、矩阵摘要和设备设置前后精确恢复。
-- 本机偏好写入统一使用 AndroidX KTX edit，保持原异步 apply 语义；Lint `UseKtx` 6→0，整体 Warning 降至 7。
-- 兼容脚本明确 PASS/FAIL/BLOCKED 阶段与退出码，支持 UI 重试、基础无障碍审计和仅模拟器显式清理数据；最新 APK 在 API 34 干净登录页通过。
-- 新增 Android Lint 审核基线：Error、新 Warning ID 或已知 Warning 数量增长立即失败；当前 0 Error/7 Warning 正向通过，两个合成反向用例正确失败。
-- 外勤一次性定位显式分为 API 26–29 legacy single update 与 API 30+ current location；旧接口只保留在最小适配器，权限、API 注解、超时和取消边界完整。
-- UX133–UX138 首次 Lint 正确暴露 1 个 `MissingPermission` 与 2 个 `NewApi` Error；通过运行时权限复核及平台边界注解修复，没有降低 Lint 标准或扩大 suppress。
-- 新增最终合并 Manifest 安全闸门：权限、导出组件、系统权限保护、Debug/Release 明文边界、备份、数据提取规则和 FileProvider 均可审计；PASS/FAIL/BLOCKED 退出码明确。
-- 新增 Android 敏感信息与调试输出闸门：生产源码日志、高置信度密钥、R8/资源裁剪、BuildConfig 与 Debug/Release DEX 地址边界可执行审计。
-- 新增 Android 静态质量总入口，最终一次执行 13 个 PowerShell 工具语法及 Lint、Manifest、敏感泄漏、存储和验收资料五个子闸门，并保留分阶段证据。
-- 新增本机敏感存储闸门：Keystore AES-GCM 会话密文、备份排除和 FileProvider 最小共享目录均形成正反向自动化证据，并接入质量总入口。
-- 新增 UX91–UX168 独立验收资料完整性闸门：13 份验收单、13 份交接、会话索引和正式报告列表可机器核对；资料通过不等于产品验收通过。
+- 消息气泡长按/更多统一打开底部操作面板，严格复用现有回复、站内转发、收藏、编辑和撤回能力。
+- 单聊/群聊输入工具按真实能力动态展示并可收起；重要消息直接操作保持在气泡内。
+- 会话列表长按/更多统一打开置顶和免打扰面板，不新增无后端支持的删除/归档。
+- 可见回复引用可定位原消息并短暂高亮；缺失或撤回来源明确降级。
+- 企业消息查找区分全局可见范围与当前会话范围，支持单聊/群聊/文件和收藏分类。
+- 气泡底部显示已编辑、已收藏、受控文件和确认进度；结构化展示 `@所有人`、`@我` 和提及人数。
+- Android 质量脚本默认证据根目录已从项目 `target/` 移至 `F:\HaoChat-LocalData\test-results`。
 
-## 验证与证据
+## 验证结果
 
-- UX91–UX96 集中验证：Android app 173 项、core-sync 11 项，共 184 项，0 失败/错误/跳过；Lint 0 Error/18 Warning。
-- UX97–UX102：app 173 项全绿；Lint 0 Error/13 Warning；Debug SHA-256 `0BA802536EA6C6C469692DD4939202B9F40D13D5FB21D49FD9641DEFC9C5BD19`。
-- API 35 最新 Debug 包安装、登录页截图/UIAutomator、进程和日志通过；无 HaoChat FATAL/ANR。
-- TalkBack 证据：`target/android-talkback/20261209-090356/`；结束后 `accessibility_enabled=0`、服务 `null`。
-- APK 内容身份：`target/android-apk-identity/20261209-091037/`，`PASS_CONTENT_IDENTITY`。
-- UI 审计登录页：`target/android-ui-audit/20261209-093933/`，25 节点、4 交互节点、0 问题；故意缺失文本正确 FAIL/exit 1。
-- 六配置矩阵：`target/android-adaptive/20261209-095016/`。compact 1.0/1.3/1.5/2.0、landscape、wide 6/6 PASS；横屏滚动复验通过；`Restored=true`。
-- UX115–UX120：184 项测试全绿，Lint 0 Error/7 Warning，Debug SHA-256 `E0FB6BAE4765B55658E77F9FE4F33894B4132D8FAA0CA0632E5CB8B5CD7BA860`；API 35 冷启动通过。
-- UX121–UX126：API 26 无 AVD正确 BLOCKED/exit 2；无效 APK 正确 FAIL/exit 1；API 34 最新包干净登录页 PASS/exit 0，25 节点、4 交互节点、0 issue。
-- UX127–UX132：Lint 基线 `PASS_LINT_BASELINE`；合成新增 Warning 和 Error 均 `FAIL_LINT_BASELINE`/exit 1。
-- UX133–UX138：Android app 174 项、core-sync 11 项，共 185 项全绿；Lint 0 Error/7 Warning，基线 `PASS_LINT_BASELINE`；Debug SHA-256 `584AF9E899C9422C8A9ED6D8B8B49252DC95494A0817322D5D922BF2E4276DA2`。
-- UX133–UX138 API 35：HaoChat 登录页为当前焦点、PID 8198；fine/coarse 均未授权，没有定位授权弹窗文字，无产品 FATAL/ANR。证据为 `target/android-device/ux133-ux138-api35/verified-summary.json`。
-- UX139–UX144：真实 Debug/Release 合并 Manifest `PASS_MANIFEST_SECURITY`，18 条权限记录、33 条组件记录、0 violation；新增相机权限、Release 明文网络和无保护导出 service 三个反例均正确 FAIL/exit 1；缺失输入正确 BLOCKED/exit 2。
-- UX145–UX150：真实生产源码/配置/DEX `PASS_SECRET_LOGGING`，33 个生产源文件、0 finding；合成 println、AWS 风格密钥和 Release localhost DEX 均正确 FAIL/exit 1；缺失输入正确 BLOCKED/exit 2。
-- UX151–UX156：首次总入口因残留 `$LASTEXITCODE` 将三个实际 PASS 误判为 FAIL，已修复退出码采集；最终 `PASS_ANDROID_QUALITY_GATES`，4/4 阶段 PASS、exit 0。
-- UX157–UX162：真实边界 `PASS_STORAGE_SECURITY`、0 finding；合成明文 access token 偏好与 `root-path .` 均正确 FAIL/exit 1；缺失规则文件正确 BLOCKED/exit 2。
-- UX163–UX168：资料包最终自包含 UX91–UX168 共 13 个批次，验收单/交接/会话索引齐全、0 violation；当前索引下隔离故意缺少 26 份验收/交接文档的反向用例正确得到 26 violation、FAIL/exit 1。最新正式报告仍是 UX67–UX90 PASS，UX91–UX168 等待独立验收。
-- 最终集中回归：静态质量总入口在加入 StorageSecurity 后 `PASS_ANDROID_QUALITY_GATES`，5/5 阶段 PASS；Android app 174 项、core-sync 11 项共 185 项仍为 0 失败/错误；Lint 基线 0 Error/7 Warning/0 violation。
-- 最终自包含资料包：13 个批次、13 份验收单、13 份交接、13 个会话索引、0 violation；最终六阶段总入口 `PASS_ANDROID_QUALITY_GATES`，6 PASS、0 FAIL、0 BLOCKED，证据 `target/android-quality-gates/20261209-1150-final/`。
-- 最终模拟器仍为 `emulator-5554`，HaoChat `MainActivity` 前台；辅助功能 `0`、服务 `null`，未访问个人真机或其他应用。
-- 最终模拟器状态：1080x2160、440dpi、font 1.0、自动旋转 1、用户旋转 0；HaoChat PID 存活；辅助功能关闭；无产品 FATAL/ANR。
-- 全部 `tools/android/*.ps1` PowerShell 语法 0 错误；`git diff --check` 无空白错误，仅既有 LF→CRLF 提示。
-- 11:50–12:00 对 `docs/reports/` 持续只读监控，未出现 UX91–UX168 新正式报告；截至 12:00 最新正式结论仍为 UX67–UX90 PASS。
+- Android app：204 项通过，0 失败/错误/跳过。
+- core-sync：11 项通过，0 失败/错误/跳过。
+- Android Lint：0 Error、7 个已批准 Warning。
+- PowerShell 语法：PASS。
+- Manifest 安全：PASS，0 违规。
+- 敏感信息/调试输出：PASS，0 finding。
+- 存储/FileProvider：PASS，0 finding。
+- `git diff --check`：PASS，仅 LF/CRLF 提示。
+- 日志：`F:\HaoChat-LocalData\logs\codex-20261210-mobile-iteration`。
+- 结构化证据：`F:\HaoChat-LocalData\test-results\ux283-ux366-quality-gates-final`。
 
-## 开发交接
+## 2026-12-10 模拟器视觉走查补充
 
-- `docs/handoffs/HC-DAY-20261209-ANDROID-A11Y-COMPAT-UX91-UX96-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-WINDOW-LINT-UX97-UX102-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-UI-AUDIT-UX103-UX108-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-ADAPTIVE-AUDIT-UX109-UX114-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-PREFERENCES-UX115-UX120-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-COMPAT-RUNNER-UX121-UX126-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-LINT-GATE-UX127-UX132-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-LOCATION-COMPAT-UX133-UX138-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-MANIFEST-GATE-UX139-UX144-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-SECRET-LOG-GATE-UX145-UX150-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-QUALITY-RUNNER-UX151-UX156-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-STORAGE-GATE-UX157-UX162-development.md`
-- `docs/handoffs/HC-DAY-20261209-ANDROID-ACCEPTANCE-PACK-UX163-UX168-development.md`
+- 设备：`emulator-5554`，Pixel 3 API 35，Android 15，1080×2160，density 440；仅操作 `com.haochat.mobile`。
+- 用户已完成测试账号登录；走查期间未输出或截取密码、验证码、令牌，也未访问其他应用数据。
+- 当前安装包为 2026-12-10 08:59 基于未提交工作区源码生成的 Debug APK；不是纯 Git HEAD 产物，因此截图清单按规则标为“安装来源未核验”，不得表述为纯 Commit 画面。
+- 已人工确认 14 张截图无黑屏、无键盘遮挡、无密码或验证码：消息首页、企业单聊、单聊消息操作、输入工具、内部群聊、群聊消息操作、工作台、通讯录、我的与账号安全、会话置顶/免打扰、企业消息查找/收藏、考勤日历、安全文件、审批中心。
+- 截图包：`C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\图片\迭代截图\2026-12-10_UX283-UX366_模拟器视觉走查`；包含 14 张 PNG、`screenshots.csv` 与 `截图说明.md`，清单 14/14 文件存在。
+- 截图工具补充 Android 15 `topResumedActivity` 前台识别，并通过 `F:\HaoChat-LocalData\android-screenshot-transfer` 中转规避 Windows ADB 无法直接写入中文深层路径的问题；临时文件在每次采集后删除。
+- 本次仅做模拟器交互、截图和工具兼容修复；未重新构建、未生成 Release、未提交、未推送、未发布。
 
-## 未关闭风险
+## 中途失败与修复
 
-- NVD 官方仍判定需求目录 `nvd_key.txt` 中 Key 无效，新鲜 CVE 审计保持外部 `BLOCKED`；不得进入生产候选或发布。
-- API 26–33 缺少完整 AVD/真机运行证据；API 29 镜像不完整。
-- API 26–29 定位 fallback 当前只有策略自动化和构建/Lint 证据，尚未在对应系统真实触发；API 35 本轮也未请求位置或打卡。
-- TalkBack 已验证运行时 Bound、触摸探索和真实辅助焦点，但完整人工耳听顺序仍未独立完成。
-- Debug APK 仍不具备字节级可复现性；内容身份工具已提供稳定证据。Release 发布仍需受控可复现构建和生产签名。
-- UI 无障碍矩阵目前只覆盖登录页；登录后核心页可在安全账号/只读导航条件下继续扩展。
-- 需求规格工作簿继续以 AGENTS.md 中的只读绝对路径为事实来源，WorkBuddy R-22 的“工作区内未定位”不代表文件不存在。
+- 消息操作摘要测试错误绑定当前日期格式；改为验证业务语义和内部 ID 不泄露后通过。
+- 输入工具栏首次编译缺少 `rememberSaveable` 导入；补充导入后通过。
+- 质量闸门首次因验收清单脚本硬编码旧 UX91–UX168 且要求全部写入最新交接而失败；已改为动态校验最新交接实际引用的交付 ID，原失败证据保留。
+- 本轮 Lint 基线首次按旧默认写入项目 `target/`；该次新增证据已迁移到 F 盘，脚本默认目录已统一修正。历史报告引用的旧证据未移动。
+
+## 范围与安全边界
+
+- 本轮未修改服务端 Java、API、Flyway、数据库、身份、租户、角色、消息可靠性、文件授权或审计语义。
+- Web `/chat` 未扩展为主要聊天客户端；Web 管理端定位不变。
+- 本轮 WorkBuddy 验收阶段未生成 APK；后续为用户视觉检查安装了一份工作区 Debug APK并完成模拟器页面走查。未生成 Release/生产签名，未进行 TalkBack 人工听读。
+- 未提交账号、密码、令牌、NVD Key、日志、缓存、APK、`target/` 或本机工具目录。
+- NVD 新鲜 CVE 审计和 API 26–33 设备矩阵风险保持原状态，不得进入生产候选。
 
 ## 下一步
 
-1. 用户在手机“我的”中退出保留的旧登录态，再用 `demo-1/admin-x` 或 `demo-1/person-x` 和本地测试密码登录；USB 连接期间保持 `adb reverse tcp:8080 tcp:8080`。
-2. 按 `docs/ANDROID_DEMO_TEST_GUIDE.md` 测试单聊、群聊、公告、文件、审批、考勤及管理员/普通成员拒绝路径。
-3. 持续检查 `docs/reports/`；UX163–UX168 资料闸门已 PASS，UX91–UX162 产品实现仍等待逐批独立验收。
-4. NVD Key 无效、API 26–33 运行证据、TalkBack 人工听读等风险仍未关闭；不得生产发布。
+1. 用户查看本次 14 张模拟器截图；若确认视觉方向，继续选择相邻 Android 完整闭环任务，不扩展 Windows/iOS/音视频或生产发布。
+2. 后续集中补齐 360dp、2.0 字体、深色主题、输入法安全区与 TalkBack 人工走查；不得把本次开发侧截图补充表述为 WorkBuddy 新验收。
+3. 在生产候选前关闭需求 ID 追溯、NVD 新鲜 CVE 审计、API 26–33 设备矩阵等保留风险。
+4. 下一轮 Android 迭代封口继续生成截图包，并明确安装包与源码对应关系。
+
+## Android 迭代截图交付约定
+
+- 用户要求每轮 Android 迭代封口后提供若干手机端关键页面截图，便于直接看图检查界面效果。
+- 截图保存到正确需求目录 `C:\Users\m1839\OneDrive\桌面\ch\我的公司\即时通讯软件\图片\迭代截图\<日期_迭代批次>`，并附 `截图说明.md` 与 `screenshots.csv`。
+- 使用 `tools/android/Export-HaoChatIterationScreenshot.ps1` 采集；脚本仅在 HaoChat 已安装且处于前台时工作，不得截取或访问真机中的其他应用和数据。
+- 截图说明必须记录 Git HEAD、工作区状态、设备、Android 版本、应用版本、安装更新时间和安装包/源码对应关系。无法证明设备安装的是本轮源码时，必须明确标为“未核验”，不得把旧图冒充最新界面。
+- 2026-12-10 已在授权模拟器生成 UX283–UX366 补充视觉走查包；因 APK 包含未提交工作区源码，清单保守标记为“安装来源未核验”，用于界面参考而非发布溯源证据。
+
+## 禁止事项
+
+- 不修改历史 WorkBuddy 报告、用户审核记录、原始需求或已执行 Flyway。
+- 不自动提交、推送、发布生产或生成生产签名。
+- 不访问用户真机中 HaoChat 以外的应用和数据。
+- 不把详细日志写入会话、C 盘或项目 `target/`；继续使用 `F:\HaoChat-LocalData`。

@@ -1,5 +1,6 @@
 package com.haochat.mobile.ui
 
+import com.haochat.mobile.HomeSection
 import kotlin.test.assertEquals
 import org.junit.Test
 
@@ -18,6 +19,15 @@ class AdaptivePresentationTest {
     }
 
     @Test
+    fun `home navigation exposes the four approved work areas in stable order`() {
+        assertEquals(
+            listOf(HomeSection.MESSAGES, HomeSection.WORKBENCH, HomeSection.DIRECTORY, HomeSection.PROFILE),
+            homeNavigationDestinations.map { it.section },
+        )
+        assertEquals(listOf("消息", "工作台", "通讯录", "我的"), homeNavigationDestinations.map { it.label })
+    }
+
+    @Test
     fun `compact conversation rows cap labels while wide rows retain all state`() {
         assertEquals(2, conversationVisibleTagLimit(360))
         assertEquals(Int.MAX_VALUE, conversationVisibleTagLimit(600))
@@ -32,8 +42,8 @@ class AdaptivePresentationTest {
 
     @Test
     fun `message bubbles reserve group avatar space and cap wide reading lines`() {
-        assertEquals(268, messageBubbleMaxWidth(360, groupMessageWithAvatar = true))
-        assertEquals(304, messageBubbleMaxWidth(360, groupMessageWithAvatar = false))
+        assertEquals(274, messageBubbleMaxWidth(360, groupMessageWithAvatar = true))
+        assertEquals(312, messageBubbleMaxWidth(360, groupMessageWithAvatar = false))
         assertEquals(420, messageBubbleMaxWidth(840, groupMessageWithAvatar = true))
     }
 }

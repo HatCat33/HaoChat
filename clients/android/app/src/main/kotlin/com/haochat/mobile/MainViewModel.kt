@@ -31,7 +31,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 enum class HomeSection { MESSAGES, WORKBENCH, DIRECTORY, PROFILE }
-enum class ConversationFilter { ALL, UNREAD, DIRECT, GROUP }
+enum class ConversationFilter { ALL, PINNED, UNREAD, DIRECT, GROUP }
 enum class ApprovalView { TASKS, MINE, WATCHING }
 enum class MessageDiscoveryView { SEARCH, FAVORITES }
 enum class NotificationDestination { APPROVAL, GROUP, ANNOUNCEMENT, FILE, MESSAGE, NONE }

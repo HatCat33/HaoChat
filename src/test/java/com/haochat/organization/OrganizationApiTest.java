@@ -109,7 +109,9 @@ class OrganizationApiTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
                 .andExpect(result -> org.assertj.core.api.Assertions.assertThat(
                         result.getResponse().getContentAsString(StandardCharsets.UTF_8))
-                        .contains("HaoChat 企业组织管理", "escapeHtml"));
+                        .contains("HaoChat 企业组织管理", "replaceChildren", "/assets/haochat-design.css",
+                                "sessionStorage.getItem(\"haochatSession\")", "state.me.role === \"TENANT_ADMIN\"")
+                        .doesNotContain("id=\"token\"", "登录接口返回的 accessToken", "innerHTML"));
     }
 
     private Credentials bootstrapAndLogin(String tenantCode) throws Exception {

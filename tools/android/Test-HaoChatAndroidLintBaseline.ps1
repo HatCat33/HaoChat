@@ -17,7 +17,8 @@ if ([string]::IsNullOrWhiteSpace($LintXmlPath)) {
 }
 $LintXmlPath = (Resolve-Path -LiteralPath $LintXmlPath).Path
 if ([string]::IsNullOrWhiteSpace($EvidenceDirectory)) {
-    $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-lint-baseline') (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-lint-baseline') (Get-Date -Format 'yyyyMMdd-HHmmss')
 }
 New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
 

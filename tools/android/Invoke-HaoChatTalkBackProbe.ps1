@@ -12,7 +12,8 @@ if ([string]::IsNullOrWhiteSpace($AndroidSdk)) {
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $adb = Join-Path $AndroidSdk 'platform-tools\adb.exe'
-$evidenceRoot = Join-Path (Join-Path $repositoryRoot 'target\android-talkback') (Get-Date -Format 'yyyyMMdd-HHmmss')
+$localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+$evidenceRoot = Join-Path (Join-Path $localDataRoot 'test-results\android-talkback') (Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item -ItemType Directory -Path $evidenceRoot -Force | Out-Null
 
 if (-not $Serial) {

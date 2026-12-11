@@ -52,8 +52,14 @@ class GovernanceApiTest {
         mockMvc.perform(get("/admin/governance.html"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"operations\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/assets/haochat-design.css")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString(
                         "ownTenant=tenant.id===state.me.tenantId")));
+        mockMvc.perform(get("/assets/haochat-design.css"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("text/css"))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("--hc-primary")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("prefers-color-scheme")));
 
         mockMvc.perform(get("/api/v1/admin/access"))
                 .andExpect(status().isUnauthorized());
@@ -92,6 +98,7 @@ class GovernanceApiTest {
         mockMvc.perform(get("/attendance/index.html"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"workspace\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/assets/haochat-design.css")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("EXPORT_ATTENDANCE_REPORT")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("CANCEL_APPROVED_LEAVE")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("request!==state.reportRequest")))

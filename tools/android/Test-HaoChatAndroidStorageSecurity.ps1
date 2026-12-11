@@ -14,8 +14,11 @@ if (-not $SessionStorePath) { $SessionStorePath = Join-Path $repositoryRoot 'cli
 if (-not $FilePathsPath) { $FilePathsPath = Join-Path $repositoryRoot 'clients\android\app\src\main\res\xml\file_paths.xml' }
 if (-not $RulesPath) { $RulesPath = Join-Path $repositoryRoot 'clients\android\app\src\main\res\xml\data_extraction_rules.xml' }
 if (-not $ManifestPath) { $ManifestPath = Join-Path $repositoryRoot 'clients\android\app\src\main\AndroidManifest.xml' }
-if (-not $AppUiPath) { $AppUiPath = Join-Path $repositoryRoot 'clients\android\app\src\main\kotlin\com\haochat\mobile\ui\HaoChatApp.kt' }
-if (-not $EvidenceDirectory) { $EvidenceDirectory = Join-Path (Join-Path $repositoryRoot 'target\android-storage-security') (Get-Date -Format 'yyyyMMdd-HHmmss') }
+if (-not $AppUiPath) { $AppUiPath = Join-Path $repositoryRoot 'clients\android\app\src\main\kotlin\com\haochat\mobile\ui\FileTransferSupport.kt' }
+if (-not $EvidenceDirectory) {
+    $localDataRoot = if ($env:HAOCHAT_LOCAL_DATA_ROOT) { $env:HAOCHAT_LOCAL_DATA_ROOT } else { 'F:\HaoChat-LocalData' }
+    $EvidenceDirectory = Join-Path (Join-Path $localDataRoot 'test-results\android-storage-security') (Get-Date -Format 'yyyyMMdd-HHmmss')
+}
 New-Item -ItemType Directory -Path $EvidenceDirectory -Force | Out-Null
 
 $inputPaths = @($SessionStorePath, $FilePathsPath, $RulesPath, $ManifestPath, $AppUiPath)

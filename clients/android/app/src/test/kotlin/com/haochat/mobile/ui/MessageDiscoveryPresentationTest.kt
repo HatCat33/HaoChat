@@ -97,4 +97,25 @@ class MessageDiscoveryPresentationTest {
         assertEquals(listOf("DIRECT", "GROUP", "FILE"), sections.map { it.code })
         assertEquals(listOf("new-file", "old-file"), sections.last().items.map { it.messageId })
     }
+
+    @Test
+    fun `discovery scope copy distinguishes enterprise search from current chat`() {
+        assertEquals(
+            DiscoveryScopePresentation("企业消息查找", "检索当前账号有权查看的单聊、群聊与文件消息", false),
+            discoveryScopePresentation(null, null, null),
+        )
+        assertEquals(
+            DiscoveryScopePresentation("项目群", "仅查当前群聊的可见记录", true),
+            discoveryScopePresentation("g1", true, "项目群"),
+        )
+        assertEquals("当前会话", discoveryScopePresentation("d1", false, "").title)
+    }
+
+    @Test
+    fun `discovery result accessibility avoids internal ids`() {
+        val label = discoveryItemAccessibilityLabel(item(content = "项目进度", id = "internal-message"))
+        assertEquals("单聊消息，项目进度，点击回到原会话", label)
+        assertEquals(false, label.contains("internal-message"))
+        assertEquals("文件消息，文件消息，点击回到原会话", discoveryItemAccessibilityLabel(item(content = "", type = "FILE")))
+    }
 }

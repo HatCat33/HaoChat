@@ -53,6 +53,29 @@ class AccessibilityPresentationTest {
     }
 
     @Test
+    fun `message bubble label keeps sender and type when visual identity is grouped`() {
+        val message = ChatMessage(
+            id = "m2", conversationId = "c1", senderUserId = "u2", sequence = 19,
+            content = "正文不进入摘要", messageType = "TEXT", createdAt = "2026-12-09T00:02:00Z",
+            recalledAt = null, senderDisplayName = "李雷", replyToMessageId = "m1", important = true,
+        )
+
+        val label = messageBubbleAccessibilityLabel(message, mine = false)
+        assertEquals("李雷的消息，文本消息，重要消息，包含回复引用", label)
+        assertFalse(label.contains(message.content))
+    }
+
+    @Test
+    fun `message bubble label announces structured mentions`() {
+        val message = ChatMessage(
+            id = "m3", conversationId = "c1", senderUserId = "u2", sequence = 20,
+            content = "正文", messageType = "TEXT", createdAt = "2026-12-09T00:02:00Z",
+            recalledAt = null, senderDisplayName = "李雷", mentionedUserIds = listOf("me"),
+        )
+        assertEquals("李雷的消息，文本消息，@我", messageBubbleAccessibilityLabel(message, false, "me"))
+    }
+
+    @Test
     fun `group member label exposes role mute and action boundary`() {
         val member = GroupMember("u2", "lilei", "李雷", "ADMIN", "invalid")
         assertEquals(
