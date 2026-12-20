@@ -1,5 +1,6 @@
 package com.haochat.governance;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -10,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.haochat.identity.AuthPrincipal;
 import com.haochat.identity.IdentityService;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +57,25 @@ class GovernanceApiTest {
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("/assets/haochat-design.css")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString(
                         "ownTenant=tenant.id===state.me.tenantId")));
+        mockMvc.perform(get("/assets/enterprise-policy.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("setupEnterprisePolicies")));
+        mockMvc.perform(get("/assets/admin-session.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("bindAdminPage")));
+        for (String page : java.util.List.of("organization", "governance", "open-platform")) {
+            mockMvc.perform(get("/admin/" + page + ".html"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString("/assets/admin-session.js")));
+        }
+        mockMvc.perform(get("/assets/governance-workspace.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("createGovernanceWorkspace")));
+        mockMvc.perform(get("/admin/governance.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"roleSearch\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("id=\"alertStatus\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/assets/governance-workspace.js")));
         mockMvc.perform(get("/assets/haochat-design.css"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("text/css"))
@@ -151,6 +172,84 @@ class GovernanceApiTest {
                 .andExpect(jsonPath("$.roles").isEmpty());
     }
 
+    @Test
+    void mobileGovernanceSummariesRequireExactRoleAndTrustedNormalDeviceAndRemainRedacted() throws Exception {
+        Accounts accounts = accounts("governance-mobile-" + UUID.randomUUID());
+
+        mockMvc.perform(get("/api/v1/admin/access").header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.trustedDevice").value(true));
+        mockMvc.perform(get("/api/v1/admin/platform/mobile-summary")
+                        .header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/admin/operations/mobile-summary")
+                        .header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isForbidden());
+        grant(accounts.memberId(), accounts.adminId(), "SECURITY_AUDITOR");
+        mockMvc.perform(get("/api/v1/admin/operations/mobile-summary")
+                        .header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dashboard.domain").value("OPERATIONS"));
+        mockMvc.perform(get("/api/v1/admin/operations/mobile-summary")
+                        .header("Authorization", bearer(accounts.platformToken())))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/admin/platform/mobile-summary")
+                        .header("Authorization", bearer(accounts.operationsToken())))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/admin/platform/mobile-summary")
+                        .queryParam("page", "0").queryParam("size", "50")
+                        .header("Authorization", bearer(accounts.platformToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dashboard.domain").value("PLATFORM"))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(50))
+                .andExpect(jsonPath("$.tenants.length()").value(org.hamcrest.Matchers.lessThanOrEqualTo(50)));
+        mockMvc.perform(get("/api/v1/admin/operations/mobile-summary")
+                        .queryParam("page", "0").queryParam("size", "50")
+                        .header("Authorization", bearer(accounts.operationsToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dashboard.domain").value("OPERATIONS"))
+                .andExpect(jsonPath("$.riskAlerts.length()").value(org.hamcrest.Matchers.lessThanOrEqualTo(50)))
+                .andExpect(jsonPath("$.auditEvents.length()").value(org.hamcrest.Matchers.lessThanOrEqualTo(50)))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.anyOf(
+                        org.hamcrest.Matchers.containsString("clientSecret"),
+                        org.hamcrest.Matchers.containsString("accessToken"),
+                        org.hamcrest.Matchers.containsString("signingSecret"),
+                        org.hamcrest.Matchers.containsString("sdp"),
+                        org.hamcrest.Matchers.containsString("iceCandidate")))));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE event_type IN "
+                + "('MOBILE_PLATFORM_SUMMARY_VIEWED','MOBILE_OPERATIONS_SUMMARY_VIEWED')", Integer.class))
+                .isGreaterThanOrEqualTo(3);
+        mockMvc.perform(get("/api/v1/admin/platform/mobile-summary").queryParam("page", "50")
+                        .header("Authorization", bearer(accounts.platformToken())))
+                .andExpect(status().isBadRequest());
+
+        jdbc.update("UPDATE account_devices SET risk_status='NEW_DEVICE' WHERE user_id=?", accounts.platformId());
+        mockMvc.perform(get("/api/v1/admin/platform/mobile-summary")
+                        .header("Authorization", bearer(accounts.platformToken())))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void integrationInventoryRequiresOperationsAndReturnsOnlySafeFields() throws Exception {
+        Accounts accounts = accounts("config-" + UUID.randomUUID());
+        String path = "/api/v1/admin/operations/integrations";
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+        grant(accounts.memberId(), accounts.adminId(), "SECURITY_AUDITOR");
+        for (String token : List.of(accounts.memberToken(), accounts.adminToken(), accounts.platformToken())) {
+            mockMvc.perform(get(path).header("Authorization", bearer(token))).andExpect(status().isForbidden());
+        }
+        mockMvc.perform(get(path).header("Authorization", bearer(accounts.operationsToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$[0].name").value("RTC_CALL"))
+                .andExpect(jsonPath("$[0].status").value("BLOCKED"))
+                .andExpect(jsonPath("$[0].url").doesNotExist())
+                .andExpect(jsonPath("$[0].token").doesNotExist())
+                .andExpect(jsonPath("$[0].auditEvents").doesNotExist());
+    }
+
     private Accounts accounts(String tenantCode) {
         IdentityService.BootstrapResult bootstrap = identity.bootstrap(tenantCode, tenantCode, "admin", "企业管理员",
                 "strong-password-1", "bootstrap");
@@ -167,7 +266,7 @@ class GovernanceApiTest {
         return new Accounts(login(tenantCode, "admin", "strong-password-1"),
                 login(tenantCode, "member", "strong-password-2"),
                 login(tenantCode, "platform", "strong-password-3"),
-                login(tenantCode, "operations", "strong-password-4"), member.id(), platform.id());
+                login(tenantCode, "operations", "strong-password-4"), member.id(), platform.id(), admin.userId());
     }
 
     private void grant(UUID userId, UUID grantedBy, String role) {
@@ -182,5 +281,5 @@ class GovernanceApiTest {
     private String bearer(String token) { return "Bearer " + token; }
 
     private record Accounts(String adminToken, String memberToken, String platformToken, String operationsToken,
-            UUID memberId, UUID platformId) { }
+            UUID memberId, UUID platformId, UUID adminId) { }
 }

@@ -47,10 +47,17 @@ if ($session -match 'putString\([^\r\n]*(accessToken|refreshToken|password)') { 
 if ($session -notmatch 'getOrElse\s*\{\s*clear\(\);\s*null\s*\}') { Add-Finding 'DECRYPT_FAILURE_NOT_CLEARED' 'Decryption failure must clear session.' }
 
 $pathNodes = @($filePaths.paths.ChildNodes | Where-Object NodeType -eq 'Element')
-if ($pathNodes.Count -ne 1) { Add-Finding 'FILE_PROVIDER_PATH_COUNT_INVALID' "Expected one path, found $($pathNodes.Count)." }
-if ($pathNodes.Count -eq 1) {
-    $node = $pathNodes[0]
-    if ($node.LocalName -ne 'cache-path' -or [string]$node.name -ne 'controlled_files' -or [string]$node.path -ne 'controlled-files/') { Add-Finding 'FILE_PROVIDER_PATH_TOO_BROAD' $node.OuterXml }
+if ($pathNodes.Count -ne 2) { Add-Finding 'FILE_PROVIDER_PATH_COUNT_INVALID' "Expected two reviewed paths, found $($pathNodes.Count)." }
+$expectedPaths = @{
+    controlled_files = 'controlled-files/'
+    capture_files = 'captures/'
+}
+foreach ($node in $pathNodes) {
+    $name = [string]$node.name
+    if ($node.LocalName -ne 'cache-path' -or -not $expectedPaths.ContainsKey($name) -or
+            [string]$node.path -ne $expectedPaths[$name]) {
+        Add-Finding 'FILE_PROVIDER_PATH_TOO_BROAD' $node.OuterXml
+    }
 }
 foreach ($sectionName in @('cloud-backup','device-transfer')) {
     $section = $rules.'data-extraction-rules'.$sectionName
@@ -67,6 +74,7 @@ else {
     if ([string]$provider[0].authorities -ne '${applicationId}.files') { Add-Finding 'FILE_PROVIDER_AUTHORITY_INVALID' ([string]$provider[0].authorities) }
 }
 if ($appUi -notmatch 'File\(context\.cacheDir,\s*"controlled-files"\)') { Add-Finding 'CONTROLLED_CACHE_DIRECTORY_MISSING' 'Preview cache must use cacheDir/controlled-files.' }
+if ($appUi -notmatch 'File\(context\.cacheDir,\s*"captures"\)') { Add-Finding 'CAPTURE_CACHE_DIRECTORY_MISSING' 'Camera capture cache must use cacheDir/captures.' }
 if ($appUi -notmatch 'FileProvider\.getUriForFile\(context,\s*"\$\{context\.packageName\}\.files"') { Add-Finding 'FILE_PROVIDER_AUTHORITY_USE_INVALID' 'Runtime authority must match package.files.' }
 
 $findings | ConvertTo-Json -Depth 5 | Out-File (Join-Path $EvidenceDirectory 'findings.json') -Encoding utf8

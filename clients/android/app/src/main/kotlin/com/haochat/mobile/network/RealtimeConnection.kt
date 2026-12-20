@@ -55,9 +55,12 @@ class RealtimeConnection(
                 webSocket.close(1000, "stale connection")
                 return
             }
-            backoff.reset()
-            onConnection(true)
-            scope.launch { onEvent(RealtimeEvent("connection.recovered", null)) }
+            scope.launch {
+                if (!isCurrent(webSocket, expectedGeneration)) return@launch
+                backoff.reset()
+                onConnection(true)
+                onEvent(RealtimeEvent("connection.recovered", null))
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -66,21 +69,27 @@ class RealtimeConnection(
             val payload = json.optJSONObject("payload")
             val target = payload?.optString("conversationId")?.takeIf(String::isNotBlank)
                 ?: payload?.optString("groupId")?.takeIf(String::isNotBlank)
-            scope.launch { onEvent(RealtimeEvent(json.optString("type"), target)) }
+            val callId = payload?.optString("callId")?.takeIf(String::isNotBlank)
+            val sequence = payload?.optLong("sequence")?.takeIf { it > 0 }
+            val event = RealtimeEvent(json.optString("type"), target, callId, sequence)
+            scope.launch { if (isCurrent(webSocket, expectedGeneration)) onEvent(event) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (!isCurrent(webSocket, expectedGeneration)) return
-            socket = null
-            onConnection(false)
-            scheduleReconnect(expectedGeneration)
+            disconnected(webSocket)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!isCurrent(webSocket, expectedGeneration)) return
-            socket = null
-            onConnection(false)
-            scheduleReconnect(expectedGeneration)
+            disconnected(webSocket)
+        }
+
+        private fun disconnected(webSocket: WebSocket) {
+            scope.launch {
+                if (!isCurrent(webSocket, expectedGeneration)) return@launch
+                socket = null
+                onConnection(false)
+                scheduleReconnect(expectedGeneration)
+            }
         }
     }
 

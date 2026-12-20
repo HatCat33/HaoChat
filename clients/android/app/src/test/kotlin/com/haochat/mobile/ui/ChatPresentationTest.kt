@@ -90,6 +90,9 @@ class ChatPresentationTest {
         val outsideWindow = message("third", 3, "2026-12-05T01:11:00Z")
 
         assertEquals(true, messagesCanShareVisualGroup(first, withinWindow, ZoneId.of("Asia/Shanghai")))
+        assertEquals(false, messagesCanShareVisualGroup(first, withinWindow.copy(createdAt = "2026-12-05T01:05:01Z")))
+        assertEquals("09:05", messageClock(withinWindow.createdAt, ZoneId.of("Asia/Shanghai")))
+        assertEquals("", messageClock("unavailable"))
         assertEquals(false, messagesCanShareVisualGroup(withinWindow, outsideWindow, ZoneId.of("Asia/Shanghai")))
         assertEquals(false, messagesCanShareVisualGroup(first, withinWindow.copy(senderUserId = "other")))
         assertEquals(false, messagesCanShareVisualGroup(first, withinWindow.copy(sequence = 4)))

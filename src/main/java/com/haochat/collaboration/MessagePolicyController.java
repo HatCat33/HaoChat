@@ -46,6 +46,9 @@ public class MessagePolicyController {
     @Transactional
     Policy update(@Valid @RequestBody PolicyRequest body, HttpServletRequest request) {
         AuthPrincipal actor = requireAdmin(request);
+        if (!"CONFIRM_PRIVACY_POLICY".equals(body.confirmation())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "隐私策略变更需要显式确认");
+        }
         policies.save(actor.tenantId(), actor.userId(), body);
         audit(actor, "MESSAGE_POLICY_UPDATED", actor.tenantId(), requestId(request));
         return policy(request);
@@ -78,12 +81,14 @@ public class MessagePolicyController {
     }
 
     public record Policy(int recallMinutes, boolean editEnabled, int editMinutes, int retentionDays,
-            boolean notificationPreviewEnabled, Instant updatedAt) {
-        public static Policy defaults() { return new Policy(5, true, 15, 365, false, null); }
+            boolean notificationPreviewEnabled, boolean sensitiveScreenCaptureBlocked,
+            boolean dynamicWatermarkEnabled, Instant updatedAt) {
+        public static Policy defaults() { return new Policy(5, true, 15, 365, false, true, true, null); }
     }
     public record PolicyRequest(@Min(1) @Max(1440) int recallMinutes, boolean editEnabled,
             @Min(1) @Max(1440) int editMinutes, @Min(30) @Max(3650) int retentionDays,
-            boolean notificationPreviewEnabled) { }
+            boolean notificationPreviewEnabled, boolean sensitiveScreenCaptureBlocked,
+            boolean dynamicWatermarkEnabled, @NotBlank String confirmation) { }
     public record RetentionRequest(@NotBlank String confirmation) { }
     public record RetentionRun(UUID id, Instant cutoffAt, int directMessagesRedacted,
             int groupMessagesRedacted, String status) { }

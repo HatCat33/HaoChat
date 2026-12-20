@@ -105,6 +105,25 @@ class RealtimeOutboxIntegrationTest {
         assertThat(state.get("locked_by")).isNull();
     }
 
+    @Test
+    void expiredOwnerCannotChangeResultEvenBeforeOrAfterSameNodeReclaims() {
+        publish("expired-owner");
+        String old = "same-node/" + UUID.randomUUID();
+        String fresh = "same-node/" + UUID.randomUUID();
+        var id = store.claim(old, 1, Duration.ofSeconds(30)).getFirst().id();
+        jdbc.update("UPDATE realtime_outbox_events SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second' "
+                + "WHERE id = ?", id);
+        assertThat(store.markPublished(id, old)).isFalse();
+        assertThat(store.reschedule(id, old, "REDIS_TIMEOUT", Instant.now())).isFalse();
+        assertThat(store.claim(fresh, 10, Duration.ofSeconds(30)))
+                .extracting(RealtimeOutboxStore.ClaimedEvent::id).contains(id);
+        assertThat(store.reschedule(id, old, "REDIS_TIMEOUT", Instant.now())).isFalse();
+        assertThat(store.markPublished(id, old)).isFalse();
+        assertThat(store.markPublished(id, fresh)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT attempt_count FROM realtime_outbox_events WHERE id = ?",
+                Integer.class, id)).isZero();
+    }
+
     private void publish(String key) {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> publisher.publish(actor.tenantId(),
                 actor.userId(), "message.created", Map.of("messageId", key), key));

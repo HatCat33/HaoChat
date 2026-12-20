@@ -91,6 +91,20 @@ public class OrganizationController {
                 body.positionId(), requestId(request));
     }
 
+    @PutMapping("/members/{userId}/classification")
+    OrganizationService.Member updateMemberClassification(@PathVariable UUID userId,
+            @Valid @RequestBody MemberClassificationRequest body, HttpServletRequest request) {
+        return organizationService.updateMemberClassification(principal(request), userId, body.memberType(),
+                body.externalOrganization(), requestId(request));
+    }
+
+    @PutMapping("/contacts/{userId}/preference")
+    OrganizationService.Member updateContactPreference(@PathVariable UUID userId,
+            @Valid @RequestBody ContactPreferenceRequest body, HttpServletRequest request) {
+        return organizationService.updateContactPreference(principal(request), userId, body.favorite(), body.blocked(),
+                requestId(request));
+    }
+
     @GetMapping("/permissions")
     List<OrganizationService.Permission> permissions(HttpServletRequest request) {
         return organizationService.permissions(principal(request));
@@ -140,6 +154,68 @@ public class OrganizationController {
         return organizationService.auditEvents(principal(request), limit);
     }
 
+    @GetMapping("/business-spaces")
+    List<OrganizationService.BusinessSpace> businessSpaces(HttpServletRequest request) {
+        return organizationService.businessSpaces(principal(request));
+    }
+
+    @PostMapping("/business-spaces")
+    @ResponseStatus(HttpStatus.CREATED)
+    OrganizationService.BusinessSpace createBusinessSpace(@Valid @RequestBody BusinessSpaceRequest body,
+            HttpServletRequest request) {
+        return organizationService.createBusinessSpace(principal(request), body.name(), body.description(),
+                body.visibility(), body.visibilityDepartmentId(), body.joinRule(), body.administratorUserIds(),
+                requestId(request));
+    }
+
+    @PutMapping("/business-spaces/{spaceId}")
+    OrganizationService.BusinessSpace updateBusinessSpace(@PathVariable UUID spaceId,
+            @Valid @RequestBody BusinessSpaceUpdateRequest body, HttpServletRequest request) {
+        return organizationService.updateBusinessSpace(principal(request), spaceId, body.name(), body.description(),
+                body.visibility(), body.visibilityDepartmentId(), body.joinRule(), body.status(),
+                body.administratorUserIds(), requestId(request));
+    }
+
+    @PostMapping("/business-spaces/{spaceId}/regions")
+    @ResponseStatus(HttpStatus.CREATED)
+    OrganizationService.BusinessSpace addBusinessSpaceRegion(@PathVariable UUID spaceId,
+            @Valid @RequestBody BusinessSpaceRegionRequest body, HttpServletRequest request) {
+        return organizationService.addBusinessSpaceRegion(principal(request), spaceId, body.name(), body.sortOrder(),
+                requestId(request));
+    }
+
+    @PostMapping("/business-spaces/{spaceId}/join-requests")
+    OrganizationService.BusinessSpace applyToBusinessSpace(@PathVariable UUID spaceId,
+            @Valid @RequestBody BusinessSpaceJoinRequest body, HttpServletRequest request) {
+        return organizationService.applyToBusinessSpace(principal(request), spaceId, body.reason(), requestId(request));
+    }
+
+    @PostMapping("/business-spaces/{spaceId}/join-requests/{joinRequestId}/decision")
+    OrganizationService.BusinessSpace decideBusinessSpaceRequest(@PathVariable UUID spaceId,
+            @PathVariable UUID joinRequestId, @Valid @RequestBody BusinessSpaceDecisionRequest body,
+            HttpServletRequest request) {
+        return organizationService.decideBusinessSpaceRequest(principal(request), spaceId, joinRequestId,
+                body.approve(), requestId(request));
+    }
+
+    @PostMapping("/business-spaces/{spaceId}/join-requests/cancel")
+    OrganizationService.BusinessSpace cancelBusinessSpaceRequest(@PathVariable UUID spaceId,
+            HttpServletRequest request) {
+        return organizationService.cancelBusinessSpaceRequest(principal(request), spaceId, requestId(request));
+    }
+
+    @PostMapping("/business-spaces/{spaceId}/members")
+    OrganizationService.BusinessSpace inviteBusinessSpaceMembers(@PathVariable UUID spaceId,
+            @Valid @RequestBody BusinessSpaceMemberInvitation body, HttpServletRequest request) {
+        return organizationService.inviteBusinessSpaceMembers(principal(request), spaceId, body.userIds(),
+                requestId(request));
+    }
+
+    @DeleteMapping("/business-spaces/{spaceId}/members/me")
+    OrganizationService.BusinessSpace leaveBusinessSpace(@PathVariable UUID spaceId, HttpServletRequest request) {
+        return organizationService.leaveBusinessSpace(principal(request), spaceId, requestId(request));
+    }
+
     private AuthPrincipal principal(HttpServletRequest request) {
         return AuthContext.require(request);
     }
@@ -155,16 +231,16 @@ public class OrganizationController {
             @Pattern(regexp = "^$|^[+0-9() -]{6,40}$", message = "手机号格式不正确") String phone,
             @Email @Size(max = 200) String email,
             UUID managerUserId,
-            @NotEmpty List<@NotNull UUID> departmentIds,
+            @NotEmpty @Size(max = 500) List<@NotNull UUID> departmentIds,
             UUID primaryDepartmentId,
             UUID positionId) { }
     public record RoleRequest(@NotBlank @Size(max = 120) String name, @Size(max = 500) String description,
-            List<String> permissions) {
+            @Size(max = 500) List<@NotBlank @Size(max = 120) String> permissions) {
         public RoleRequest {
             permissions = permissions == null ? List.of() : List.copyOf(permissions);
         }
     }
-    public record RolePermissionsRequest(List<String> permissions) {
+    public record RolePermissionsRequest(@Size(max = 500) List<@NotBlank @Size(max = 120) String> permissions) {
         public RolePermissionsRequest {
             permissions = permissions == null ? List.of() : List.copyOf(permissions);
         }
@@ -172,4 +248,33 @@ public class OrganizationController {
     public record RoleAssignmentRequest(@NotNull UUID roleId, @NotNull UUID userId,
             @NotBlank @Pattern(regexp = "TENANT|DEPARTMENT|SELF") String scopeType,
             UUID scopeDepartmentId) { }
+    public record MemberClassificationRequest(@NotNull OrganizationService.MemberType memberType,
+            @Size(max = 200) String externalOrganization) { }
+    public record ContactPreferenceRequest(boolean favorite, boolean blocked) { }
+    public record BusinessSpaceRequest(@NotBlank @Size(max = 120) String name,
+            @Size(max = 500) String description,
+            @NotBlank @Pattern(regexp = "TENANT|DEPARTMENT|MEMBERS_ONLY") String visibility,
+            UUID visibilityDepartmentId,
+            @NotBlank @Pattern(regexp = "OPEN|APPROVAL|INVITE_ONLY") String joinRule,
+            @Size(max = 500) List<@NotNull UUID> administratorUserIds) {
+        public BusinessSpaceRequest {
+            administratorUserIds = administratorUserIds == null ? List.of() : List.copyOf(administratorUserIds);
+        }
+    }
+    public record BusinessSpaceRegionRequest(@NotBlank @Size(max = 120) String name, int sortOrder) { }
+    public record BusinessSpaceUpdateRequest(@NotBlank @Size(max = 120) String name,
+            @Size(max = 500) String description,
+            @NotBlank @Pattern(regexp = "TENANT|DEPARTMENT|MEMBERS_ONLY") String visibility,
+            UUID visibilityDepartmentId,
+            @NotBlank @Pattern(regexp = "OPEN|APPROVAL|INVITE_ONLY") String joinRule,
+            @NotBlank @Pattern(regexp = "ACTIVE|DISABLED") String status,
+            @Size(max = 500) List<@NotNull UUID> administratorUserIds) {
+        public BusinessSpaceUpdateRequest {
+            administratorUserIds = administratorUserIds == null ? List.of() : List.copyOf(administratorUserIds);
+        }
+    }
+    public record BusinessSpaceJoinRequest(@Size(max = 500) String reason) { }
+    public record BusinessSpaceDecisionRequest(boolean approve) { }
+    public record BusinessSpaceMemberInvitation(
+            @NotEmpty @Size(max = 500) List<@NotNull UUID> userIds) { }
 }

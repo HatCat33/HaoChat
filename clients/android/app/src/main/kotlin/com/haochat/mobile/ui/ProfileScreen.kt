@@ -1,5 +1,6 @@
 package com.haochat.mobile.ui
 
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -72,92 +73,224 @@ internal fun ProfileScreen(
     themePreference: ThemePreference,
     onThemePreferenceChange: (ThemePreference) -> Unit,
     modifier: Modifier,
+    listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     val session = state.session!!
     val identity = state.identity
     val security = accountSecuritySummary(state.devices)
-    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    var notificationDialogOpen by remember(session, state.notificationSaved) { mutableStateOf(false) }
+    var logoutOpen by remember(session) { mutableStateOf(false) }
+    var expanded by remember(session) { mutableStateOf(false) }
+    var appearance by remember(session) { mutableStateOf(false) }
+    LazyColumn(
+        modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(HaoChatDimensions.cardRadius),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(identity?.displayName ?: session.displayName, size = 64)
-                    Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                        Text(identity?.displayName ?: session.displayName, fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold)
-                        Text(identityRoleLabel(identity?.role ?: session.role),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(identity?.tenantName ?: "正在读取企业身份…", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                }
-            }
-        }
-        item { HaoChatSectionHeader("企业身份", subtitle = "服务端只读资料，移动端不能修改角色或企业权限") }
-        item {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(HaoChatDimensions.cardRadius)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ProfileValue("企业", identity?.tenantName ?: "正在读取…")
-                    identity?.let {
-                        ProfileValue("企业代码", it.tenantCode)
-                        ProfileValue("登录账号", it.username)
-                        ProfileValue("账号状态", identityStatusLabel(it.status))
-                        ProfileValue("当前设备", listOfNotNull(it.deviceName, it.devicePlatform).joinToString(" · ").ifBlank { "未登记" })
-                    }
-                }
-            }
-        }
-        item { HaoChatSectionHeader("账号安全", subtitle = "会话凭据由 Android 系统密钥加密保存") }
-        item {
-            Card(
-                Modifier.fillMaxWidth().clickable(onClick = viewModel::openDevices),
-                shape = RoundedCornerShape(HaoChatDimensions.cardRadius),
+            HaoChatCard(
+                onClick = { expanded = !expanded },
             ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Avatar(identity?.displayName ?: session.displayName, size = 56)
+                    Column(Modifier.padding(horizontal = 14.dp).weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                identity?.displayName ?: session.displayName,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            HaoChatStatusBadge(
+                                identityRoleLabel(identity?.role ?: session.role),
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                        Text(
+                            identity?.tenantName ?: "企业身份待加载",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        if (expanded) "收起企业身份" else "展开企业身份",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (expanded) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (identity != null) {
+                            ProfileValue("企业代码", identity.tenantCode)
+                            ProfileValue("登录账号", identity.username)
+                            ProfileValue("账号状态", identityStatusLabel(identity.status))
+                            ProfileValue("当前设备", listOfNotNull(identity.deviceName, identity.devicePlatform)
+                                .joinToString(" · ").ifBlank { "未登记" })
+                        }
+                        TextButton(viewModel::refreshProfile, contentPadding = PaddingValues(0.dp)) { Text("刷新账号资料") }
+                    }
+                }
+            }
+        }
+        if (visibleAdminDomains(state.adminAccess).isNotEmpty()) {
+            item {
+                HaoChatCard(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    onClick = viewModel::openAdminWorkspace,
+                    modifier = Modifier.semantics { contentDescription = "打开移动管理工作区" },
+                ) {
+                    ListItem(
+                        headlineContent = { Text("移动管理工作区", fontWeight = FontWeight.SemiBold) },
+                        supportingContent = {
+                            Text(visibleAdminDomains(state.adminAccess).joinToString(" · ") {
+                                when (it) {
+                                    AdminWorkspaceDomain.ENTERPRISE -> "企业"
+                                    AdminWorkspaceDomain.PLATFORM -> "平台"
+                                    AdminWorkspaceDomain.OPERATIONS -> "运维"
+                                    AdminWorkspaceDomain.SECURITY -> "安全"
+                                }
+                            } + "；服务端最终授权")
+                        },
+                        leadingContent = {
+                            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface) {
+                                Icon(Icons.Default.AdminPanelSettings, null, Modifier.padding(8.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                        },
+                        trailingContent = { Icon(Icons.Default.ChevronRight, "进入管理工作区") },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
+            }
+        }
+        item {
+            HaoChatCard {
+                ProfileHeading("账号与隐私")
                 ListItem(
-                    headlineContent = { Text(security.headline, fontWeight = FontWeight.SemiBold) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(role = Role.Button, onClick = viewModel::openDevices),
+                    headlineContent = { Text("登录设备", fontWeight = FontWeight.Medium) },
                     supportingContent = {
                         Column {
-                            Text("${security.activeSessions} 个活跃会话 · ${state.devices.size} 台本人设备")
-                            Text(sessionExpiryLabel(session.refreshExpiresAt), fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.outline)
+                            Text(state.deviceError ?: if (identity == null) "查看设备与活跃会话" else security.headline)
+                            Text(sessionExpiryLabel(session.refreshExpiresAt), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },
-                    leadingContent = { Icon(Icons.Default.Security, null,
-                        tint = if (security.riskDevices > 0) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary) },
-                    trailingContent = { Icon(Icons.Default.ChevronRight, "查看登录设备") },
+                    leadingContent = {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (security.riskDevices > 0) MaterialTheme.colorScheme.errorContainer
+                            else MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Icon(Icons.Default.Security, null, Modifier.padding(8.dp).size(20.dp),
+                                tint = if (security.riskDevices > 0) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.outline) },
+                )
+                HorizontalDivider(Modifier.padding(start = 66.dp), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                val preference = state.notificationPreference
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(enabled = !state.notificationReading && !state.notificationSaving,
+                        role = Role.Button) {
+                        if (preference == null) viewModel.loadNotificationPreference() else notificationDialogOpen = true
+                    },
+                    headlineContent = { Text("通知偏好", fontWeight = FontWeight.Medium) },
+                    supportingContent = {
+                        Text(when {
+                            state.notificationSaving -> "正在保存…"
+                            state.notificationIssue != null -> state.notificationIssue
+                            else -> notificationPreferenceSummary(preference)
+                        })
+                    },
+                    leadingContent = {
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Icon(Icons.Default.NotificationsActive, null, Modifier.padding(8.dp).size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.outline) },
                 )
             }
         }
-        item { HaoChatSectionHeader("外观", subtitle = "仅保存在本机，不改变账号、企业权限或业务数据") }
         item {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(HaoChatDimensions.cardRadius)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HaoChatCard {
+                ProfileHeading("本机设置")
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(role = Role.Button) { appearance = !appearance },
+                    headlineContent = { Text("外观 · ${themePreference.label}", fontWeight = FontWeight.Medium) },
+                    supportingContent = { Text(themePreferenceDescription(themePreference)) },
+                    leadingContent = {
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Icon(Icons.Default.Palette, null, Modifier.padding(8.dp).size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    trailingContent = { Icon(if (appearance) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null) },
+                )
+                if (appearance) {
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     ThemePreference.entries.forEach { option ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                .clickable { onThemePreferenceChange(option) }.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(themePreference == option, { onThemePreferenceChange(option) })
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Text(option.label, fontWeight = FontWeight.SemiBold)
-                                Text(themePreferenceDescription(option), fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        Row(Modifier.fillMaxWidth().selectable(
+                            selected = themePreference == option, role = Role.RadioButton,
+                            onClick = { onThemePreferenceChange(option) },
+                        ).heightIn(min = 48.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(themePreference == option, onClick = null)
+                            Text(option.label, Modifier.padding(start = 12.dp))
                         }
                     }
                 }
             }
         }
         item {
-            OutlinedButton(viewModel::loadIdentity, Modifier.fillMaxWidth()) { Text("刷新账号资料") }
-        }
-        item {
-            OutlinedButton(viewModel::logout, Modifier.fillMaxWidth()) { Text("退出登录") }
+            HaoChatCard(onClick = { logoutOpen = true }) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 15.dp), contentAlignment = Alignment.Center) {
+                    Text("退出登录", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
+    if (logoutOpen) AlertDialog(
+        onDismissRequest = { logoutOpen = false },
+        title = { Text("退出当前账号？") },
+        text = { Text("退出后需要重新登录才能查看企业消息和文件。") },
+        confirmButton = { TextButton({ logoutOpen = false; viewModel.logout() }) { Text("退出登录") } },
+        dismissButton = { TextButton({ logoutOpen = false }) { Text("取消") } },
+    )
+    if (notificationDialogOpen && state.notificationPreference != null) {
+        NotificationSettingsDialog(state.notificationPreference, state.notificationSaving, state.notificationIssue,
+            onDismiss = { notificationDialogOpen = false }, onSave = viewModel.notificationSettings::submit)
+    }
+}
+
+@Composable
+private fun ProfileHeading(label: String) {
+    Text(
+        label,
+        Modifier.fillMaxWidth().padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+internal fun notificationPreferenceSummary(preference: NotificationPreference?): String = when {
+    preference == null -> "正在读取企业通知策略…"
+    preference.quietHoursEnabled -> "免打扰 ${preference.quietStart}–${preference.quietEnd} · " +
+        if (preference.effectivePreviewEnabled) "显示正文预览" else "隐藏正文预览"
+    preference.effectivePreviewEnabled -> "接收通知 · 显示正文预览"
+    else -> "接收通知 · 隐藏正文预览"
 }
 
 internal fun identityRoleLabel(role: String): String = when (role) {

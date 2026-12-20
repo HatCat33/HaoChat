@@ -1,10 +1,9 @@
 package com.haochat.mobile.ui
 
-import android.content.Intent
-import android.net.Uri
+import com.haochat.mobile.office.OfficeSection
+
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -18,19 +17,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.haochat.mobile.*
 import com.haochat.mobile.model.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,6 +30,7 @@ internal fun ApprovalCenter(state: MainUiState, viewModel: MainViewModel) {
     var definitionPickerOpen by remember { mutableStateOf(false) }
     BackHandler(onBack = viewModel::closeApprovals)
     Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 HaoChatDetailTopBar(
@@ -46,16 +39,24 @@ internal fun ApprovalCenter(state: MainUiState, viewModel: MainViewModel) {
                     subtitle = if (state.selectedApproval == null) "申请、待办与审批轨迹" else "服务端授权的审批详情",
                 ) {
                         if (state.selectedApproval == null) {
-                            TextButton({ definitionPickerOpen = true }) { Text("新建申请") }
+                            TextButton({ definitionPickerOpen = true }, enabled = !state.approvalOpening &&
+                                state.approvalStatus.available(OfficeSection.FORMS)) { Text("新建申请") }
                             IconButton(viewModel::loadApprovals) { Icon(Icons.Default.Refresh, "刷新审批") }
                         }
                 }
             },
         ) { padding ->
-            state.selectedApproval?.let {
-                ApprovalDetail(it, state.selectedApprovalTaskId, state.directory, state.session?.userId,
-                    viewModel, Modifier.padding(padding))
-            } ?: ApprovalLists(state, viewModel, Modifier.padding(padding))
+            Column(Modifier.padding(padding)) {
+                OfficeFeedback(state.approvalStatus, viewModel::loadApprovals, state.approvalOpening)
+                state.selectedApproval?.let {
+                    ApprovalDetail(it, state.selectedApprovalTaskId, state.directory, state.session?.userId,
+                        viewModel, Modifier.weight(1f))
+                } ?: ApprovalLists(state, viewModel, Modifier.weight(1f))
+            }
+        }
+        }
+        if (state.selectedApproval != null && state.notificationPreference?.dynamicWatermarkEnabled != false) {
+            SensitiveWatermark(state, Modifier.fillMaxSize())
         }
     }
     if (definitionPickerOpen) {
@@ -66,15 +67,24 @@ internal fun ApprovalCenter(state: MainUiState, viewModel: MainViewModel) {
         )
     }
     state.selectedApprovalDefinition?.let { definition ->
+        val account = state.session ?: return@let
+        key(account.tenantId, account.userId, definition) {
         ApprovalSubmissionDialog(
             definition = definition,
             attachments = state.approvalDraftAttachments,
+            writing = state.approvalStatus.writing,
+            receipt = state.approvalStatus.receipt,
             onDismiss = viewModel::closeApprovalDefinition,
-            onUploadAttachment = viewModel::uploadApprovalAttachment,
+            onUploadAttachment = { name, type, bytes ->
+                viewModel.uploadApprovalAttachment(account, definition, name, type, bytes)
+            },
             onRemoveAttachment = viewModel::removeApprovalDraftAttachment,
             onError = viewModel::showError,
-            onSubmit = viewModel::submitApproval,
+            onSubmit = { title, values ->
+                viewModel.submitApproval(account, definition, title, values, state.approvalDraftAttachments.map { it.id })
+            },
         )
+        }
     }
 }
 
@@ -126,151 +136,72 @@ internal fun filterApprovalDefinitions(
 }
 
 @Composable
-private fun ApprovalSubmissionDialog(
-    definition: ApprovalDefinition,
-    attachments: List<SecureFile>,
-    onDismiss: () -> Unit,
-    onUploadAttachment: (String, String, ByteArray) -> Unit,
-    onRemoveAttachment: (String) -> Unit,
-    onError: (String) -> Unit,
-    onSubmit: (String, Map<String, String>) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var title by remember(definition.id) { mutableStateOf("") }
-    var values by remember(definition.id) { mutableStateOf(emptyMap<String, String>()) }
-    val unsupported = definition.fields.any { it.type !in setOf("TEXT", "NUMBER", "DATE", "SELECT") }
-    val attachmentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                        val name = queryDisplayName(context, uri)
-                        val bytes = context.contentResolver.openInputStream(uri)?.use(::readLimited)
-                            ?: error("无法读取所选文件")
-                        Triple(name, type, bytes)
-                    }
-                }.onSuccess { (name, type, bytes) -> onUploadAttachment(name, type, bytes) }
-                    .onFailure { onError(it.message ?: "无法读取所选文件") }
-            }
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(definition.name) },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (definition.description.isNotBlank()) item {
-                    Text(definition.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                item {
-                    OutlinedTextField(title, { title = it.take(200) }, Modifier.fillMaxWidth(),
-                        label = { Text("申请标题 *") }, singleLine = true,
-                        supportingText = { Text("${title.length}/200") })
-                }
-                items(definition.fields, key = { it.key }) { field ->
-                    ApprovalFieldInput(field, values[field.key].orEmpty()) { value ->
-                        values = values + (field.key to value)
-                    }
-                }
-                if (unsupported) item {
-                    Text("该审批包含当前客户端暂不支持的字段，请使用 Web 入口提交。",
-                        color = MaterialTheme.colorScheme.error)
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("审批附件 ${attachments.size}/10", fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = { attachmentLauncher.launch(arrayOf("*/*")) },
-                            enabled = canAddApprovalAttachment(attachments.size),
-                        ) { Text("添加文件") }
-                    }
-                    Text("文件先进入安全文件库；提交后仅向当前审批参与者授予预览权限。",
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(attachments, key = { it.id }) { file ->
-                    ListItem(
-                        headlineContent = { Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(formatBytes(file.sizeBytes)) },
-                        leadingContent = { Icon(fileMediaIcon(file.mediaType), null) },
-                        trailingContent = {
-                            IconButton({ onRemoveAttachment(file.id) }) { Icon(Icons.Default.Close, "移除附件") }
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button({ onSubmit(title, values) }, enabled = title.isNotBlank() && !unsupported) { Text("提交申请") }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("取消") } },
-    )
-}
-
-internal fun canAddApprovalAttachment(count: Int): Boolean = count in 0..9
-
-@Composable
-private fun ApprovalFieldInput(field: ApprovalFormField, value: String, onValue: (String) -> Unit) {
-    if (field.type == "SELECT") {
-        var expanded by remember(field.key) { mutableStateOf(false) }
-        Column {
-            Text("${field.label}${if (field.required) " *" else ""}", fontSize = 12.sp)
-            Box {
-                OutlinedButton({ expanded = true }, Modifier.fillMaxWidth()) {
-                    Text(value.ifBlank { "请选择" }, Modifier.weight(1f))
-                    Icon(Icons.Default.ArrowDropDown, null)
-                }
-                DropdownMenu(expanded, { expanded = false }) {
-                    field.options.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { expanded = false; onValue(option) })
-                    }
-                }
-            }
-        }
-    } else {
-        OutlinedTextField(
-            value = value,
-            onValueChange = { onValue(it.take(2000)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("${field.label}${if (field.required) " *" else ""}") },
-            placeholder = { Text(approvalFieldHint(field.type)) },
-            minLines = if (field.type == "TEXT") 2 else 1,
-            maxLines = if (field.type == "TEXT") 5 else 1,
-            singleLine = field.type != "TEXT",
-        )
-    }
-}
-
-internal fun approvalFieldHint(type: String): String = when (type) {
-    "NUMBER" -> "请输入数字"
-    "DATE" -> "请输入日期，例如 2026-12-06"
-    "TEXT" -> "请输入内容"
-    else -> type
-}
-
-@Composable
 private fun ApprovalLists(state: MainUiState, viewModel: MainViewModel, modifier: Modifier) {
+    val health = state.approvalStatus
+    fun count(section: OfficeSection, n: Int) = if (health.hint(section) == null) n.toString() else "—"
     var query by rememberSaveable(state.approvalView) { mutableStateOf("") }
     var status by rememberSaveable(state.approvalView) { mutableStateOf("ALL") }
-    Column(modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = state.approvalView.ordinal) {
-            Tab(
-                selected = state.approvalView == ApprovalView.TASKS,
-                onClick = { viewModel.selectApprovalView(ApprovalView.TASKS) },
-                text = { Text("待我审批 ${state.approvalTasks.count { it.status == "PENDING" }}") },
-            )
-            Tab(
-                selected = state.approvalView == ApprovalView.MINE,
-                onClick = { viewModel.selectApprovalView(ApprovalView.MINE) },
-                text = { Text("我的申请 ${state.approvalInstances.size}") },
-            )
-            Tab(
-                selected = state.approvalView == ApprovalView.WATCHING,
-                onClick = { viewModel.selectApprovalView(ApprovalView.WATCHING) },
-                text = { Text("我关注 ${state.watchingApprovalInstances.size}") },
-            )
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column {
+                TabRow(
+                    selectedTabIndex = state.approvalView.ordinal,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ) {
+                    Tab(
+                        selected = state.approvalView == ApprovalView.TASKS,
+                        onClick = { viewModel.selectApprovalView(ApprovalView.TASKS) },
+                        text = { Text("待我审批 ${count(OfficeSection.TASKS, actionableApprovalCount(state.approvalTasks))}") },
+                    )
+                    Tab(
+                        selected = state.approvalView == ApprovalView.MINE,
+                        onClick = { viewModel.selectApprovalView(ApprovalView.MINE) },
+                        text = { Text("我的申请 ${count(OfficeSection.MINE, state.approvalInstances.size)}") },
+                    )
+                    Tab(
+                        selected = state.approvalView == ApprovalView.WATCHING,
+                        onClick = { viewModel.selectApprovalView(ApprovalView.WATCHING) },
+                        text = { Text("我关注 ${count(OfficeSection.WATCHING, state.watchingApprovalInstances.size)}") },
+                    )
+                }
+                val section = when (state.approvalView) {
+                    ApprovalView.TASKS -> OfficeSection.TASKS
+                    ApprovalView.MINE -> OfficeSection.MINE
+                    ApprovalView.WATCHING -> OfficeSection.WATCHING
+                }
+                if (health.hint(section) == null) {
+                    HaoChatSearchBar(
+                        value = query,
+                        onValueChange = { query = it.take(100) },
+                        placeholder = "搜索标题、申请人、类型或节点",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        approvalStatusFilters().forEach { option ->
+                            FilterChip(
+                                selected = status == option.first,
+                                onClick = { status = option.first },
+                                label = { Text(option.second) },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+        val section = when (state.approvalView) {
+            ApprovalView.TASKS -> OfficeSection.TASKS
+            ApprovalView.MINE -> OfficeSection.MINE
+            ApprovalView.WATCHING -> OfficeSection.WATCHING
+        }
+        val hint = health.hint(section)
+        if (hint != null) {
+            Text(hint, Modifier.padding(20.dp))
+            return@Column
         }
         if (state.approvalView == ApprovalView.TASKS) {
             val summary = approvalQueueSummary(state.approvalTasks)
@@ -278,28 +209,9 @@ private fun ApprovalLists(state: MainUiState, viewModel: MainViewModel, modifier
                 eyebrow = "审批待办",
                 title = if (summary.pending == 0) "待办已处理完" else "${summary.pending} 项等待处理",
                 supportingText = "已处理 ${summary.processed} 项 · 进入详情核对内容、附件和流程",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 icon = Icons.Default.Approval,
             )
-        }
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it.take(100) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            label = { Text("搜索审批") },
-            placeholder = { Text("标题、申请人、类型或节点") },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            singleLine = true,
-        )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            approvalStatusFilters().forEach { option ->
-                FilterChip(
-                    selected = status == option.first,
-                    onClick = { status = option.first },
-                    label = { Text(option.second) },
-                )
-            }
         }
         when (state.approvalView) {
             ApprovalView.TASKS -> ApprovalTaskList(
@@ -446,15 +358,31 @@ private fun ApprovalCard(
     timestamp: String,
     onClick: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+    HaoChatCard(onClick = onClick) {
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
-                AssistChip(onClick = {}, enabled = false, label = { Text(approvalStatusLabel(status)) })
+                HaoChatStatusBadge(
+                    approvalStatusLabel(status),
+                    modifier = Modifier.padding(start = 8.dp),
+                    containerColor = when (status) {
+                        "APPROVED" -> MaterialTheme.colorScheme.primaryContainer
+                        "REJECTED" -> MaterialTheme.colorScheme.errorContainer
+                        "PENDING" -> MaterialTheme.colorScheme.tertiaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    contentColor = when (status) {
+                        "APPROVED" -> MaterialTheme.colorScheme.primary
+                        "REJECTED" -> MaterialTheme.colorScheme.error
+                        "PENDING" -> MaterialTheme.colorScheme.onTertiaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatApprovalTime(timestamp), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
+                fontSize = 13.sp)
+            Text(EventTime.SHORT.display(timestamp), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.padding(top = 8.dp))
         }
     }
@@ -484,7 +412,7 @@ private fun ApprovalDetail(
                     }
                     Text(instance.definitionName, color = MaterialTheme.colorScheme.primary)
                     Text("申请人：${instance.applicantName}", modifier = Modifier.padding(top = 12.dp))
-                    Text("提交时间：${formatApprovalTime(instance.submittedAt)}",
+                    Text("提交时间：${EventTime.SHORT.display(instance.submittedAt)}",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text(summary.stepLabel, fontWeight = FontWeight.SemiBold,
@@ -541,7 +469,7 @@ private fun ApprovalDetail(
                     headlineContent = { Text(approvalActionLabel(trace.action)) },
                     supportingContent = {
                         Text(listOfNotNull(trace.actorName, trace.opinion?.takeIf(String::isNotBlank),
-                            formatApprovalTime(trace.createdAt)).joinToString(" · "))
+                            EventTime.SHORT.display(trace.createdAt)).joinToString(" · "))
                     },
                     leadingContent = { Icon(Icons.Default.History, null) },
                 )
@@ -619,7 +547,7 @@ internal fun approvalTaskDescription(task: ApprovalTaskDetail): String {
         mode,
         "第 ${task.roundNo} 轮",
         task.opinion?.takeIf(String::isNotBlank),
-        formatApprovalTime(task.decidedAt ?: task.createdAt),
+        EventTime.SHORT.display(task.decidedAt ?: task.createdAt),
     ).joinToString(" · ")
 }
 
@@ -664,12 +592,13 @@ private fun ApprovalAssigneeDialog(
     val visible = remember(candidates, query) {
         filterApprovalCandidates(candidates, query)
     }
+    val selected = selectedApprovalCandidate(visible, selectedId)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (mode == "TRANSFER") "转交审批待办" else "添加加签处理人") },
         text = {
             Column {
-                OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth(),
+                OutlinedTextField(query, { query = it.take(80); selectedId = null }, Modifier.fillMaxWidth(),
                     placeholder = { Text("搜索同事") }, leadingIcon = { Icon(Icons.Default.Search, null) },
                     singleLine = true)
                 LazyColumn(Modifier.heightIn(max = 220.dp)) {
@@ -685,13 +614,15 @@ private fun ApprovalAssigneeDialog(
                     }
                     if (visible.isEmpty()) item { Text("没有匹配的在职同事", Modifier.padding(16.dp)) }
                 }
+                selected?.let { Text("已选 ${it.displayName}（${it.username}）", color = MaterialTheme.colorScheme.primary) }
                 OutlinedTextField(reason, { reason = it.take(1000) }, Modifier.fillMaxWidth(),
                     label = { Text(if (mode == "TRANSFER") "转交原因" else "加签原因") },
+                    placeholder = { Text(selected?.let { "处理人 ${it.displayName}（${it.username}）" } ?: "请先选择处理人") },
                     minLines = 2, maxLines = 5, supportingText = { Text("${reason.length}/1000") })
             }
         },
         confirmButton = {
-            Button({ onConfirm(selectedId!!, reason) }, enabled = selectedId != null && reason.isNotBlank()) {
+            Button({ selected?.let { onConfirm(it.id, reason) } }, enabled = selected != null && reason.isNotBlank()) {
                 Text(if (mode == "TRANSFER") "确认转交" else "确认加签")
             }
         },
@@ -840,7 +771,3 @@ internal fun approvalActionLabel(action: String): String = when (action) {
     "REMINDER_SENT" -> "催办提醒"
     else -> action
 }
-
-private fun formatApprovalTime(raw: String): String = runCatching {
-    DateTimeFormatter.ofPattern("M月d日 HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault()))
-}.getOrDefault(raw)

@@ -23,12 +23,18 @@
         <archunit.version>1.4.1</archunit.version>
         <testcontainers.version>2.0.3</testcontainers.version>
         <jacoco.version>0.8.14</jacoco.version>
+        <surefire.reportsDirectory>${project.build.directory}/surefire-reports</surefire.reportsDirectory>
+        <haochat.coverageDirectory>${project.reporting.outputDirectory}/jacoco</haochat.coverageDirectory>
     </properties>
 
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -149,6 +155,9 @@
                         <id>coverage-report</id>
                         <phase>verify</phase>
                         <goals><goal>report</goal></goals>
+                        <configuration>
+                            <outputDirectory>${haochat.coverageDirectory}</outputDirectory>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
@@ -156,8 +165,14 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
+                    <reportsDirectory>${surefire.reportsDirectory}</reportsDirectory>
                     <forkCount>1</forkCount>
                     <reuseForks>true</reuseForks>
+                    <!-- Do not retain idle pools for test databases after their containers stop. -->
+                    <systemPropertyVariables>
+                        <spring.test.context.cache.maxSize>4</spring.test.context.cache.maxSize>
+                        <spring.datasource.hikari.minimum-idle>0</spring.datasource.hikari.minimum-idle>
+                    </systemPropertyVariables>
                     <argLine>@{argLine} -Xms128m -Xmx768m -XX:MaxMetaspaceSize=384m</argLine>
                 </configuration>
             </plugin>

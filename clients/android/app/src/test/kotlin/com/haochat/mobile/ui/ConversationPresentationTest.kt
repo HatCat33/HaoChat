@@ -9,6 +9,30 @@ import org.junit.Test
 import kotlin.test.assertEquals
 
 class ConversationPresentationTest {
+    @Test fun foldedPinsDoNotHideSearchOrFilterResults() {
+        val first = ConversationListItem("a", "A", "", null, 4, 4, true, false, true)
+        val second = first.copy(id = "b", unreadCount = 0)
+        assertEquals("置顶会话 · 2 · 1 个未读", pinnedSummary(listOf(first, second, first.copy(id = "c", pinned = false))))
+        assertEquals(true, canFoldPinned(ConversationFilter.ALL, "", 2))
+        assertEquals(false, canFoldPinned(ConversationFilter.ALL, "", 1))
+        assertEquals(false, canFoldPinned(ConversationFilter.ALL, "搜索", 3))
+        ConversationFilter.entries.filterNot { it == ConversationFilter.ALL }.forEach {
+            assertEquals(false, canFoldPinned(it, "", 3))
+        }
+    }
+
+    @Test
+    fun externalConversationCarriesPersistentIdentityAndBlockedTags() {
+        val conversation = Conversation(
+            "c", "u", "供应商人员", 1, 0, null, null, false, false, "",
+            peerMemberType = "EXTERNAL", peerExternalOrganization = "供应商甲", peerBlocked = true,
+        )
+        val item = buildConversationList(listOf(conversation), emptyList(), ConversationFilter.ALL, "").single()
+        assertEquals(listOf("外部", "已拉黑"), conversationTags(item).map { it.text })
+        assertEquals("外部单聊 · 服务端权限生效".substringBefore(" · 服务端权限生效"),
+            conversationActionSummary(item).substringBefore(" · "))
+    }
+
     private val direct = Conversation(
         id = "direct", peerUserId = "peer", title = "项目小组", lastSequence = 8,
         unreadCount = 2, latestContent = "发布计划", latestCreatedAt = "2026-12-04T11:30:00Z",
@@ -96,7 +120,7 @@ class ConversationPresentationTest {
         assertEquals("筛选当前会话", idle.title)
         assertEquals(true, idle.description.contains("聊天记录与收藏"))
         assertEquals("当前会话筛选", active.title)
-        assertEquals("只匹配已加载会话名称和最近一条消息", active.description)
+        assertEquals("仅筛选本机会话名、草稿和最近一条消息", active.description)
     }
 
     @Test
@@ -139,6 +163,6 @@ class ConversationPresentationTest {
 
         val selected = item.copy(pinned = true, muted = true, unreadCount = 120)
         assertEquals(listOf("取消置顶", "开启通知"), conversationActionPresentations(selected).map { it.label })
-        assertEquals("企业单聊 · 99 条未读 · 已置顶 · 已免打扰", conversationActionSummary(selected))
+        assertEquals("企业单聊 · 120 条未读 · 已置顶 · 已免打扰", conversationActionSummary(selected))
     }
 }

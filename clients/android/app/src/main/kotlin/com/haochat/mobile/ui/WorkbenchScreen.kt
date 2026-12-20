@@ -1,172 +1,152 @@
 package com.haochat.mobile.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.ManageSearch
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.automirrored.filled.Forward
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.BackHandler
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.ActivityResult
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import com.haochat.mobile.*
-import com.haochat.mobile.model.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import com.haochat.sync.StreamLimitExceededException
-import com.haochat.sync.copyLimited
-import java.io.ByteArrayOutputStream
-import java.util.UUID
-import kotlinx.coroutines.delay
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-
-
+import com.haochat.mobile.model.BusinessSpace
 
 @Composable
-internal fun WorkbenchScreen(state: MainUiState, viewModel: MainViewModel, modifier: Modifier) {
-    val overview = workbenchOverview(
-        pendingApprovals = actionableApprovalCount(state.approvalTasks),
-        pendingAnnouncements = state.announcements.count { !it.confirmedByMe },
-        availableFiles = state.fileLibrary.count { it.status == "AVAILABLE" },
-        attendanceLabel = attendanceWorkbenchSubtitle(state.attendanceToday),
-        attendanceAvailable = state.attendanceToday != null,
-    )
-    val primaryAction: () -> Unit = when (overview.primaryAction) {
-        "APPROVAL" -> viewModel::openApprovals
-        "ANNOUNCEMENT" -> viewModel::openAnnouncements
-        "FILE" -> viewModel::openFileLibrary
-        else -> viewModel::openAttendance
+internal fun WorkbenchScreen(state: MainUiState, viewModel: MainViewModel, modifier: Modifier,
+    listState: androidx.compose.foundation.lazy.LazyListState) {
+    val agenda = remember(state.approvalTasks, state.announcements, state.groups) {
+        workbenchAgenda(state.approvalTasks, state.announcements, state.groups.map { it.id }.toSet())
     }
-    LazyColumn(
-        modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val busy = state.workbenchLoading
+    val warning = state.workbenchWarning
+    val verified = state.workbenchLoaded && !busy && warning == null
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), state = listState, contentPadding = PaddingValues(bottom = 20.dp)) {
         item {
-            HaoChatHeroCard(
-                eyebrow = "今日工作",
-                title = overview.headline,
-                supportingText = overview.supportingText,
-                icon = Icons.Default.AutoAwesome,
-                onClick = primaryAction,
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(agendaTitle(agenda.count, state.workbenchLoaded, busy, warning != null),
+                    Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                IconButton(viewModel::loadWorkbench, enabled = !busy) { Icon(Icons.Default.Refresh, "刷新工作台") }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (warning != null) TextButton(viewModel::loadWorkbench, enabled = !busy,
+                modifier = Modifier.padding(horizontal = 8.dp)) { Text("$warning · 重试") }
+        }
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Text(overview.primaryActionLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary)
-                        Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    WorkbenchQueue("待我审批", agenda.taskCount, Icons.Default.Approval, verified,
+                        onAll = {
+                            viewModel.selectApprovalView(ApprovalView.TASKS)
+                            viewModel.openApprovals()
+                        })
+                    agenda.tasks.forEach { task ->
+                        AgendaItem(task.title, "${task.applicantName} · ${task.stepName}", task.createdAt) {
+                            viewModel.openWorkbenchTask(task)
+                        }
                     }
+                }
             }
         }
-        item { WorkbenchSectionTitle("待处理", "优先处理与你相关的事项") }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            WorkCard(
-                Icons.Default.Approval,
-                "审批",
-                approvalWorkbenchSubtitle(actionableApprovalCount(state.approvalTasks), state.approvalInstances.size),
-                Modifier.weight(1f),
-                emphasis = overview.pendingApprovals > 0,
-                onClick = viewModel::openApprovals,
-            )
-            WorkCard(
-                Icons.Default.Campaign,
-                "公告",
-                announcementWorkbenchSubtitle(state.announcements),
-                Modifier.weight(1f),
-                emphasis = overview.pendingAnnouncements > 0,
-                onClick = viewModel::openAnnouncements,
-            )
-        } }
-        item { WorkbenchSectionTitle("日常协作", "考勤与企业文件") }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            WorkCard(
-                Icons.Default.CalendarMonth,
-                "考勤",
-                attendanceWorkbenchSubtitle(state.attendanceToday),
-                Modifier.weight(1f),
-                onClick = viewModel::openAttendance,
-            )
-            WorkCard(
-                Icons.Default.Folder,
-                "安全文件",
-                fileLibrarySubtitle(state.fileLibrary),
-                Modifier.weight(1f),
-                onClick = viewModel::openFileLibrary,
-            )
-        } }
-        item { Text("这里只汇总当前账号有权查看的数据；进入应用后仍由服务端校验具体操作权限。",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-}
-@Composable
-private fun WorkbenchSectionTitle(title: String, subtitle: String) {
-    Column(Modifier.padding(top = 4.dp)) {
-        Text(title, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column {
+                    WorkbenchQueue("群公告", agenda.announcementCount, Icons.Default.Campaign, verified,
+                        onAll = viewModel::openAnnouncements)
+                    agenda.bulletins.forEach { item ->
+                        AgendaItem(item.groupName, "${item.publishedByDisplayName} · 待确认", item.publishedAt) {
+                            viewModel.announcementCenter.open(item.key)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Column {
+                    Text("日常协作", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    WorkspaceAction(Icons.Default.CalendarMonth, "考勤",
+                        if (!verified && state.attendanceToday == null) "查看今日考勤" else attendanceWorkbenchSubtitle(state.attendanceToday),
+                        viewModel::openAttendance)
+                    HorizontalDivider(Modifier.padding(start = 56.dp), thickness = 0.5.dp)
+                    WorkspaceAction(Icons.Default.Description, "文档中心", "我的文档、共享空间与草稿", viewModel::openDocumentCenter)
+                    HorizontalDivider(Modifier.padding(start = 56.dp), thickness = 0.5.dp)
+                    WorkspaceAction(Icons.Default.Folder, "安全文件",
+                        if (!verified && state.fileLibrary.isEmpty()) "进入文件库" else fileLibrarySubtitle(state.fileLibrary),
+                        viewModel::openFileLibrary)
+                    HorizontalDivider(Modifier.padding(start = 56.dp), thickness = 0.5.dp)
+                    WorkspaceAction(Icons.Default.Hub, "业务空间", businessSpaceWorkbenchSubtitle(state.businessSpaces),
+                        viewModel::openBusinessSpaces)
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun WorkCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    modifier: Modifier,
-    emphasis: Boolean = false,
-    onClick: (() -> Unit)? = null,
+internal fun WorkbenchQueue(
+    title: String, count: Int, icon: ImageVector, complete: Boolean, onAll: () -> Unit,
 ) {
-    Card(
-        modifier.height(116.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        shape = RoundedCornerShape(HaoChatDimensions.cardRadius),
-        colors = if (emphasis) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-        else CardDefaults.cardColors(),
-    ) {
-        Column(Modifier.padding(16.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "查看全部$title", onClick = onAll)
+        .heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-        Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-        Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } }
+        Text(title, Modifier.padding(horizontal = 10.dp).weight(1f), fontWeight = FontWeight.SemiBold)
+        if (count > 0) Badge { Text(if (count > 99) "99+" else count.toString()) }
+        else if (complete) Text("暂无待办", style = MaterialTheme.typography.labelSmall)
+        Icon(Icons.Default.ChevronRight, null, Modifier.padding(start = 6.dp))
+    }
+}
+
+@Composable
+internal fun AgendaItem(title: String, subtitle: String, rawTime: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 60.dp).padding(start = 50.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(formatConversationTime(rawTime), Modifier.padding(start = 8.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    HorizontalDivider(Modifier.padding(start = 50.dp), thickness = 0.5.dp)
+}
+
+@Composable
+private fun WorkspaceAction(icon: ImageVector, title: String, subtitle: String, action: () -> Unit) {
+    ListItem(
+        modifier = Modifier.clickable(role = Role.Button, onClick = action),
+        headlineContent = { Text(title, fontWeight = FontWeight.SemiBold) },
+        supportingContent = { Text(subtitle) },
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
+        trailingContent = { Icon(Icons.Default.ChevronRight, null) },
+    )
+}
+
+internal fun businessSpaceWorkbenchSubtitle(spaces: List<BusinessSpace>): String = when {
+    spaces.isEmpty() -> "区域协作与成员审批"
+    spaces.any { it.pendingRequests.isNotEmpty() } -> "${spaces.sumOf { it.pendingRequests.size }} 项加入申请待处理"
+    else -> "${spaces.size} 个可见空间"
 }

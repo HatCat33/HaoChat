@@ -65,6 +65,7 @@ class GroupFlowTest {
         jdbc.execute("DELETE FROM departments");
         jdbc.execute("DELETE FROM audit_events");
         jdbc.execute("DELETE FROM auth_sessions");
+        jdbc.execute("DELETE FROM identity_verification_challenges");
         jdbc.execute("DELETE FROM invitations");
         jdbc.execute("DELETE FROM users");
         jdbc.execute("DELETE FROM login_attempts");

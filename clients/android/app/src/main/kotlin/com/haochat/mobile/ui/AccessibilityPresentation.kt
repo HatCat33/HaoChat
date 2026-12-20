@@ -34,6 +34,7 @@ internal fun messageBubbleAccessibilityLabel(
     if (message.recalledAt != null) add("已撤回")
     else add(when (message.messageType) {
         "FILE" -> "文件消息"
+        "VOICE" -> "语音消息"
         else -> "文本消息"
     })
     if (message.important) add("重要消息")

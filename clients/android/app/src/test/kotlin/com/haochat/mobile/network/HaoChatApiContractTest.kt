@@ -1,10 +1,17 @@
 package com.haochat.mobile.network
 
+import com.haochat.mobile.MainUiState
+import com.haochat.mobile.document.DocumentCenterController
+import com.haochat.mobile.ui.DocumentCenterView
 import com.haochat.mobile.model.Conversation
 import com.haochat.mobile.model.GroupConversation
 import com.haochat.mobile.model.Session
 import com.haochat.mobile.security.SessionStore
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -18,8 +25,342 @@ import kotlin.test.assertTrue
 import java.time.LocalDate
 
 class HaoChatApiContractTest {
+    @Test fun switchingAwayAndBackInvalidatesAnyPendingEditorOpen() = runBlocking {
+        val state = MutableStateFlow(MainUiState(session = session(), documentCenterOpen = true))
+        var invalidated = 0
+        val center = DocumentCenterController(api, this, state, { throw it }, {}, {}, { invalidated++ })
+        server.enqueue(jsonResponse("[]"))
+        center.view(DocumentCenterView.GROUP)
+        center.view(DocumentCenterView.RECENT)
+        assertEquals(2, invalidated)
+        withTimeout(5000) { state.first { !it.documentLoading } }
+        assertEquals(DocumentCenterView.RECENT, state.value.documentCenterView)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun doubleCreateThenExitDoesNotOpenEditorOrRefreshAnotherVisit() = runBlocking {
+        val state = MutableStateFlow(MainUiState(session = session(), documentCenterOpen = true))
+        var opened = 0
+        val center = DocumentCenterController(api, this, state, { throw it }, { opened++ }, {}, {})
+        server.enqueue(jsonResponse("""{"id":"d","displayName":"周报","kind":"HAOCHAT_RICH_TEXT","status":"AVAILABLE",
+            "currentVersion":1,"sensitivity":"INTERNAL","spaceType":"PERSONAL","permissions":["PREVIEW"]}""", 201))
+        center.create("周报", false, null)
+        center.create("周报", false, null)
+        assertTrue(state.value.documentWriting)
+        yield()
+        center.exit()
+        state.value = state.value.copy(documentCenterOpen = true, documentNotice = "new visit")
+        val pending = coroutineContext[kotlinx.coroutines.Job]!!.children.toList()
+        withTimeout(5000) { pending.forEach { it.join() } }
+        assertEquals(1, server.requestCount)
+        assertEquals(0, opened)
+        assertEquals("new visit", state.value.documentNotice)
+    }
+
+    @Test fun conditionalDocumentWritesFollowTheLastAcknowledgedCloudKey() = runBlocking {
+        val content = mapOf("blocks" to listOf("A"))
+        val draft = """{"fileId":"doc","baseVersion":3,"content":{"blocks":["A"]},"idempotencyKey":"draft:one"}"""
+        server.enqueue(jsonResponse(draft))
+        server.enqueue(jsonResponse(draft))
+        server.enqueue(jsonResponse("""{"fileId":"doc","version":4,"kind":"HAOCHAT_RICH_TEXT",
+            "content":{"blocks":["A"]},"etag":"hash","savedAt":"now"}"""))
+        val key = api.saveDocumentDraft("doc", 3, content, "draft:one", "")
+        val first = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("", first.getString("expectedDraftKey"))
+        assertEquals("draft:one", first.getString("idempotencyKey"))
+        assertEquals(key, api.readDocumentDraft("doc")?.key)
+        assertEquals("GET", server.takeRequest().method)
+        api.saveDocument("doc", 3, content, "MANUAL_SAVE", "one", key)
+        val save = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("draft:one", save.getString("expectedDraftKey"))
+        assertEquals("one", save.getString("idempotencyKey"))
+    }
+
+    @Test fun groupMentionLinksAreOptionalAndIndependentOfPreviewPermission() = runBlocking {
+        server.enqueue(jsonResponse("""[
+            {"id":"n1","type":"GROUP_MENTION","resourceType":"MESSAGE","resourceId":"m1","createdAt":"now","groupId":"g1"},
+            {"id":"n2","type":"GROUP_MENTION","resourceType":"MESSAGE","resourceId":"m2","createdAt":"now"}]
+        """))
+        val (current, legacy) = api.notifications()
+        assertEquals("g1", current.groupId)
+        assertEquals(null, current.bodyPreview)
+        assertEquals(null, legacy.groupId)
+    }
+
+    @Test fun versionPreviewAndConditionalRestoreReferToDifferentVersions() = runBlocking {
+        fun response(version: Int) = jsonResponse("""{"fileId":"doc","version":$version,"kind":"HAOCHAT_RICH_TEXT",
+            "content":{"blocks":["A"]},"etag":"hash","savedAt":"now"}""")
+        server.enqueue(response(2))
+        server.enqueue(response(6))
+        server.enqueue(response(7))
+        assertEquals(2, api.documentContent("doc", 2).version)
+        assertEquals("/api/v1/documents/doc/content?version=2", server.takeRequest().path)
+        assertEquals(6, api.restoreDocumentVersion("doc", 2, "command", expectedVersion = 5).version)
+        val restore = server.takeRequest()
+        assertEquals("POST", restore.method)
+        assertEquals("/api/v1/documents/doc/versions/2/restore", restore.path)
+        val body = JSONObject(restore.body.readUtf8())
+        assertEquals("command", body.getString("idempotencyKey"))
+        assertEquals(5, body.getInt("expectedVersion"))
+        api.restoreDocumentVersion("doc", 2)
+        assertFalse(JSONObject(server.takeRequest().body.readUtf8()).has("expectedVersion"))
+    }
+
+    @Test fun documentDraftFavoriteAndRetryUseExistingContracts() = runBlocking {
+        server.enqueue(jsonResponse("""{"fileId":"doc","baseVersion":3,"content":{"blocks":["draft"]}}"""))
+        server.enqueue(jsonResponse("""{"code":"RESOURCE_NOT_FOUND","message":"DOCUMENT_DRAFT_NOT_FOUND: 草稿不存在"}""", 404))
+        server.enqueue(jsonResponse("{}"))
+        assertEquals(3, api.documentDraft("doc")?.first)
+        assertEquals(null, api.documentDraft("doc"))
+        api.setDocumentFavorite("doc", true)
+        assertEquals("/api/v1/documents/doc/draft", server.takeRequest().path)
+        assertEquals("GET", server.takeRequest().method)
+        val favorite = server.takeRequest()
+        assertEquals("PUT", favorite.method)
+        assertEquals("/api/v1/documents/doc/favorite", favorite.path)
+        assertTrue(JSONObject(favorite.body.readUtf8()).getBoolean("favorite"))
+        repeat(2) {
+            server.enqueue(jsonResponse("""{"id":"m","senderUserId":"me","sequence":7,"messageType":"TEXT","createdAt":"now"}"""))
+            api.sendMessage("chat", "test", clientMessageId = "same")
+            assertEquals("same", JSONObject(server.takeRequest().body.readUtf8()).getString("clientMessageId"))
+        }
+    }
+
+    @Test fun cachedIndexDoesNotCarryMessageBodyDraftOrGroupPrivileges() {
+        val group = GroupConversation("g", "Team", "OWNER", 42, 70, 1, "body", "now", false, false, "draft")
+        val index = com.haochat.mobile.messaging.groupIndex(listOf(group))
+        assertFalse(index.contains("body"))
+        assertFalse(index.contains("draft"))
+        assertEquals("MEMBER", api.decodeGroupIndex(index).single().role)
+        assertEquals(70L, api.decodeGroupIndex(index).single().lastSequence)
+    }
+
+    @Test
+    fun identityLoginPolicyVerificationAndInvitationContractsArePublicAndDeviceBound() = runBlocking {
+        server.enqueue(jsonResponse("""{"tenantCode":"demo","tenantName":"示例企业","passwordEnabled":true,
+            "emailCodeEnabled":true,"phoneCodeEnabled":false,"invitationRegistrationEnabled":true,
+            "openRegistrationEnabled":false}"""))
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"challengeId":"challenge-1",
+            "channel":"EMAIL","channelHint":"m***@example.com","delivered":true,"reviewCode":"123456"}"""))
+        server.enqueue(jsonResponse(sessionJson()))
+        server.enqueue(jsonResponse("""{"invitationId":"invite-1","tenantCode":"demo","tenantName":"示例企业",
+            "username":"member","displayName":"成员","email":"member@example.com","phone":null,
+            "remainingUses":1,"expiresAt":"2026-12-13T00:00:00Z"}"""))
+        server.enqueue(jsonResponse(sessionJson()))
+
+        assertTrue(api.loginPolicy("demo").emailCodeEnabled)
+        assertTrue(api.requestVerificationLogin("demo", "member@example.com", "EMAIL").delivered)
+        api.verifyVerificationLogin("challenge-1", "123456")
+        assertEquals("member", api.invitation("token-1").username)
+        api.acceptInvitation("token-1", null, null, "strong-password-1", null, null)
+
+        val policy = server.takeRequest(); val requestCode = server.takeRequest(); val verify = server.takeRequest()
+        val invite = server.takeRequest(); val accept = server.takeRequest()
+        assertEquals("/api/v1/identity/login-policy/demo", policy.path)
+        assertEquals("EMAIL", JSONObject(requestCode.body.readUtf8()).getString("channel"))
+        assertEquals("test-device", verify.getHeader("X-HaoChat-Device-Id"))
+        assertEquals("/api/v1/identity/invitations/token-1", invite.path)
+        assertEquals("strong-password-1", JSONObject(accept.body.readUtf8()).getString("password"))
+    }
+    @Test
+    fun groupCollectionContractUsesScopedCreateAndPersonalSubmissionEndpoints() = runBlocking {
+        val response = """{"id":"task-1","groupId":"group-1","createdBy":"user-1",
+            "createdByDisplayName":"管理员","title":"资料收集","description":"说明","status":"OPEN",
+            "dueAt":"2026-12-19T00:00:00Z","closedAt":null,"submittedCount":0,"memberCount":3,
+            "canManage":true,"mySubmission":null,"fields":[{"id":"field-1","fieldKey":"field_1",
+            "label":"项目名称","fieldType":"TEXT","required":true,"sortOrder":0}],"submissions":[]}"""
+        repeat(2) { server.enqueue(jsonResponse(response)) }
+
+        api.createCollectionTask("group-1", "资料收集", "说明", "2026-12-19T00:00:00Z",
+            listOf(com.haochat.mobile.model.CollectionFieldDefinition("field_4", "到期日", "DATE", false),
+                com.haochat.mobile.model.CollectionFieldDefinition("field_1", "项目名称", "TEXT", true),
+                com.haochat.mobile.model.CollectionFieldDefinition("field_2", "进度说明", "LONG_TEXT", false),
+                com.haochat.mobile.model.CollectionFieldDefinition("field_3", "数量", "NUMBER", true)))
+        api.submitCollectionTask("group-1", "task-1", mapOf("field_1" to "华东项目"))
+
+        val create = server.takeRequest(); val submit = server.takeRequest()
+        assertEquals("/api/v1/groups/group-1/collection-tasks", create.path)
+        val fields = JSONObject(create.body.readUtf8()).getJSONArray("fields")
+        assertEquals("项目名称", fields.getJSONObject(1).getString("label"))
+        assertEquals(listOf("DATE", "TEXT", "LONG_TEXT", "NUMBER"), (0 until fields.length()).map { fields.getJSONObject(it).getString("fieldType") })
+        assertEquals("field_4", fields.getJSONObject(0).getString("fieldKey"))
+        assertFalse(fields.getJSONObject(0).getBoolean("required"))
+        assertTrue(fields.getJSONObject(1).getBoolean("required"))
+        assertEquals("PUT", submit.method)
+        assertEquals("华东项目", JSONObject(submit.body.readUtf8()).getJSONObject("values").getString("field_1"))
+    }
+
+    @Test
+    fun groupCheckInContractUsesPurposeAwareLocationAndMakeupEndpoints() = runBlocking {
+        val response = """{"id":"check-1","groupId":"group-1","createdBy":"user-1",
+            "createdByDisplayName":"管理员","title":"现场签到","purposeNotice":"仅用于范围核验",
+            "latitude":31.23,"longitude":121.47,"radiusMeters":200,"status":"OPEN",
+            "startsAt":"2026-12-12T00:00:00Z","endsAt":"2026-12-12T08:00:00Z","closedAt":null,
+            "signedCount":0,"memberCount":3,"signedByMe":false,"myMethod":null,"mySignedAt":null,
+            "myMakeupStatus":null,"canManage":true,"records":[],"makeupRequests":[]}"""
+        repeat(3) { server.enqueue(jsonResponse(response)) }
+
+        api.createGroupCheckIn("group-1", "现场签到", "仅用于范围核验", 31.23, 121.47, 200,
+            "2026-12-12T00:00:00Z", "2026-12-12T08:00:00Z")
+        api.submitGroupCheckIn("group-1", "check-1", 31.2301, 121.4701, 12.0)
+        api.requestGroupCheckInMakeup("group-1", "check-1", "定位服务异常")
+
+        val create = server.takeRequest(); val submit = server.takeRequest(); val makeup = server.takeRequest()
+        assertEquals("/api/v1/groups/group-1/check-ins", create.path)
+        assertEquals("仅用于范围核验", JSONObject(create.body.readUtf8()).getString("purposeNotice"))
+        assertTrue(JSONObject(submit.body.readUtf8()).getBoolean("purposeAcknowledged"))
+        assertEquals("/api/v1/groups/group-1/check-ins/check-1/makeup-requests", makeup.path)
+    }
+
+    @Test
+    fun groupPollContractUsesScopedCreateVoteAndCloseEndpoints() = runBlocking {
+        val response = """{"id":"poll-1","groupId":"group-1","createdBy":"user-1",
+            "createdByDisplayName":"管理员","title":"发布日期","description":"请选择",
+            "pollType":"SINGLE","maxChoices":1,"anonymous":false,"status":"OPEN",
+            "closesAt":"2026-12-13T00:00:00Z","closedAt":null,"participantCount":1,"canManage":true,
+            "options":[{"id":"option-1","label":"周一","sortOrder":0,"voteCount":1,"selectedByMe":true},
+            {"id":"option-2","label":"周二","sortOrder":1,"voteCount":0,"selectedByMe":false}]}"""
+        repeat(3) { server.enqueue(jsonResponse(response)) }
+
+        api.createGroupPoll("group-1", "发布日期", "请选择", "SINGLE", 1, false,
+            "2026-12-13T00:00:00Z", listOf("周一", "周二"))
+        api.voteGroupPoll("group-1", "poll-1", listOf("option-1"))
+        api.closeGroupPoll("group-1", "poll-1")
+
+        val create = server.takeRequest(); val vote = server.takeRequest(); val close = server.takeRequest()
+        assertEquals("/api/v1/groups/group-1/polls", create.path)
+        assertEquals("SINGLE", JSONObject(create.body.readUtf8()).getString("pollType"))
+        assertEquals("PUT", vote.method)
+        assertEquals("option-1", JSONObject(vote.body.readUtf8()).getJSONArray("optionIds").getString(0))
+        assertEquals("CLOSE_GROUP_POLL", JSONObject(close.body.readUtf8()).getString("confirmation"))
+    }
+
+    @Test
+    fun businessSpaceMembershipActionsUseScopedEndpoints() = runBlocking {
+        val response = """{"id":"space-1","name":"华东空间","description":"区域协作",
+            "visibility":"TENANT","visibilityDepartmentId":null,"joinRule":"APPROVAL","status":"ACTIVE",
+            "membershipStatus":"NONE","memberRole":null,"regions":[],"pendingRequests":[]}"""
+        server.enqueue(jsonResponse(response))
+        server.enqueue(jsonResponse(response))
+
+        api.cancelBusinessSpaceRequest("space-1")
+        api.leaveBusinessSpace("space-1")
+
+        val cancel = server.takeRequest()
+        val leave = server.takeRequest()
+        assertEquals("POST", cancel.method)
+        assertEquals("/api/v1/organization/business-spaces/space-1/join-requests/cancel", cancel.path)
+        assertEquals("DELETE", leave.method)
+        assertEquals("/api/v1/organization/business-spaces/space-1/members/me", leave.path)
+    }
+
+    @Test
+    fun notificationPreferenceContractUsesPersonalAndEffectivePreviewStates() = runBlocking {
+        server.enqueue(MockResponse().setBody("""
+            {"quietHoursEnabled":true,"quietStart":"22:00","quietEnd":"08:00",
+             "requestedPreviewEnabled":true,"effectivePreviewEnabled":false,
+             "mutedCategories":["GROUP"],"enterprisePreviewEnabled":false,
+             "sensitiveScreenCaptureBlocked":true,"dynamicWatermarkEnabled":true}
+            """))
+        val preference = api.updateNotificationPreference(true, "22:00", "08:00", true, listOf("GROUP"))
+        val request = server.takeRequest()
+        assertEquals("/api/v1/notifications/preference", request.path)
+        assertEquals(true, preference.quietHoursEnabled)
+        assertEquals(false, preference.effectivePreviewEnabled)
+        assertEquals(listOf("GROUP"), preference.mutedCategories)
+        assertTrue(preference.sensitiveScreenCaptureBlocked)
+        assertTrue(preference.dynamicWatermarkEnabled)
+    }
+
+    @Test
+    fun groupCreationUsesTypeAndTemplateContract() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""
+            {"id":"group-1","name":"项目群","role":"OWNER","memberCount":2,"lastSequence":0,
+             "unreadCount":0,"pinned":false,"muted":false,"draft":"","description":"项目协作",
+             "muteAll":true,"memberListVisibility":"MANAGERS_ONLY","groupType":"PROJECT",
+             "templateKey":"project-default"}
+            """))
+        val group = api.createGroup("项目群", listOf("member-1"), "PROJECT", "project-default")
+        val request = server.takeRequest()
+        assertEquals("/api/v1/groups", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("PROJECT", body.getString("groupType"))
+        assertEquals("project-default", body.getString("templateKey"))
+        assertEquals("PROJECT", group.groupType)
+        assertEquals("project-default", group.templateKey)
+    }
+
+    @Test
+    fun contactPreferenceContractCarriesExternalIdentity() = runBlocking {
+        server.enqueue(MockResponse().setBody("""
+            {"id":"external-1","username":"vendor","displayName":"供应商人员","employeeNo":null,
+             "status":"ACTIVE","primaryDepartmentId":null,"managerUserId":null,"memberType":"EXTERNAL",
+             "externalOrganization":"供应商甲","favorite":true,"blocked":true}
+            """))
+        val member = api.updateContactPreference("external-1", favorite = true, blocked = true)
+        val request = server.takeRequest()
+        assertEquals("/api/v1/organization/contacts/external-1/preference", request.path)
+        assertEquals("EXTERNAL", member.memberType)
+        assertEquals("供应商甲", member.externalOrganization)
+        assertEquals(true, member.blocked)
+    }
+
+    @Test
+    fun documentSearchUsesAuthorizedServerViewAndScopeParameters() = runBlocking {
+        server.enqueue(jsonResponse("[]"))
+
+        api.documentCenter("SEARCH", scopeId = "scope-1", folderId = "folder-1", query = "安全 制度")
+
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("SEARCH", request.requestUrl!!.queryParameter("view"))
+        assertEquals("scope-1", request.requestUrl!!.queryParameter("scopeId"))
+        assertEquals("folder-1", request.requestUrl!!.queryParameter("folderId"))
+        assertEquals("安全 制度", request.requestUrl!!.queryParameter("query"))
+    }
+
+    @Test
+    fun documentFolderTemplateAndTemplateUseContractsCarryServerScope() = runBlocking {
+        val folder = """{"id":"folder-1","parentId":null,"spaceType":"PERSONAL","spaceId":null,
+            "name":"制度","status":"ACTIVE"}"""
+        val template = """{"id":"template-1","name":"周报","kind":"HAOCHAT_RICH_TEXT",
+            "content":{"blocks":["本周完成"]},"active":true}"""
+        val document = """{"id":"document-1","displayName":"周报副本","kind":"HAOCHAT_RICH_TEXT",
+            "status":"AVAILABLE","currentVersion":1,"sensitivity":"INTERNAL","spaceType":"PERSONAL",
+            "spaceId":null,"folderId":"folder-1","favorite":false,
+            "permissions":["VIEW_METADATA","PREVIEW","EDIT_CONTENT"]}"""
+        server.enqueue(jsonResponse("[$folder]"))
+        server.enqueue(jsonResponse(folder, 201))
+        server.enqueue(jsonResponse("[$template]"))
+        server.enqueue(jsonResponse(template, 201))
+        server.enqueue(jsonResponse(document, 201))
+
+        assertEquals("制度", api.documentFolders().single().name)
+        api.createDocumentFolder("制度")
+        val loadedTemplate = api.documentTemplates().single()
+        api.createDocumentTemplate("周报", "HAOCHAT_RICH_TEXT", mapOf("blocks" to listOf("本周完成")))
+        api.createNativeDocument("周报副本", loadedTemplate.kind, loadedTemplate.content,
+            templateId = loadedTemplate.id, folderId = "folder-1")
+
+        val listFolders = server.takeRequest(); val createFolder = server.takeRequest()
+        val listTemplates = server.takeRequest(); val createTemplate = server.takeRequest()
+        val createDocument = server.takeRequest()
+        assertEquals("/api/v1/documents/folders?spaceType=PERSONAL", listFolders.path)
+        assertEquals(JSONObject.NULL, JSONObject(createFolder.body.readUtf8()).get("spaceId"))
+        assertEquals("/api/v1/documents/templates", listTemplates.path)
+        assertEquals("HAOCHAT_RICH_TEXT", JSONObject(createTemplate.body.readUtf8()).getString("kind"))
+        val body = JSONObject(createDocument.body.readUtf8())
+        assertEquals("template-1", body.getString("templateId"))
+        assertEquals("folder-1", body.getString("folderId"))
+        assertEquals("PERSONAL", body.getString("spaceType"))
+    }
+
     private lateinit var server: MockWebServer
     private lateinit var api: HaoChatApi
+
+    private fun sessionJson() = """{"tenantId":"tenant-1","userId":"user-1","displayName":"成员",
+        "role":"MEMBER","accessToken":"access-token","refreshToken":"refresh-token",
+        "accessExpiresAt":"2026-12-12T01:00:00Z","refreshExpiresAt":"2026-12-26T00:00:00Z"}"""
 
     @Before
     fun setUp() {
@@ -482,6 +823,35 @@ class HaoChatApiContractTest {
     }
 
     @Test
+    fun `voice message uses scoped endpoint stable client id and heard receipt`() = runBlocking {
+        val directMessage = """{"id":"voice-1","conversationId":"conversation-1","senderUserId":"user-1",
+            "sequence":4,"content":null,"messageType":"VOICE","fileId":"file-voice",
+            "voiceDurationSeconds":7,"heardByMe":true,"createdAt":"2026-12-13T00:10:00Z",
+            "recalledAt":null,"important":false}"""
+        val groupMessage = directMessage.replace("voice-1", "voice-2")
+            .replace("\"conversationId\":\"conversation-1\"", "\"groupId\":\"group-1\"")
+            .replace("\"heardByMe\":true", "\"heardByMe\":false")
+        server.enqueue(jsonResponse(directMessage, 201))
+        server.enqueue(jsonResponse(groupMessage, 201))
+        server.enqueue(jsonResponse("""{"messageId":"voice-2","userId":"user-1","heardAt":"2026-12-13T00:11:00Z"}"""))
+
+        val direct = api.sendVoiceMessage("conversation-1", false, "file-voice", 7, "client-voice-1")
+        val group = api.sendVoiceMessage("group-1", true, "file-voice", 7, "client-voice-2")
+        api.markVoiceHeard("group-1", true, "voice-2")
+
+        val directRequest = server.takeRequest()
+        val groupRequest = server.takeRequest()
+        val heardRequest = server.takeRequest()
+        assertEquals("/api/v1/messaging/conversations/conversation-1/voice-messages", directRequest.path)
+        assertEquals("/api/v1/groups/group-1/voice-messages", groupRequest.path)
+        assertEquals("client-voice-1", JSONObject(directRequest.body.readUtf8()).getString("clientMessageId"))
+        assertEquals(7, JSONObject(groupRequest.body.readUtf8()).getInt("durationSeconds"))
+        assertEquals("/api/v1/groups/group-1/messages/voice-2/heard", heardRequest.path)
+        assertEquals(7, direct.voiceDurationSeconds)
+        assertEquals(false, group.heardByMe)
+    }
+
+    @Test
     fun `recycle bin requests only deleted authorized files`() = runBlocking {
         server.enqueue(jsonResponse("""[{"id":"file-1","displayName":"旧方案.pdf",
             "mediaType":"application/pdf","sizeBytes":2048,"status":"DELETED","currentVersion":2,
@@ -596,6 +966,26 @@ class HaoChatApiContractTest {
     }
 
     @Test
+    fun `message search favorites and context keep the selected chat scope`() = runBlocking {
+        repeat(6) { server.enqueue(jsonResponse("[]")) }
+        api.searchDirectMessages("加号+%_", "d&1")
+        api.searchGroupMessages("查找", "g1")
+        api.directFavorites("d1")
+        api.groupFavorites("g1")
+        api.messageContext("d1", false, "m1")
+        api.messageContext("g1", true, "m2")
+        val calls = List(6) { server.takeRequest() }
+        assertTrue(calls.all { it.method == "GET" })
+        assertEquals("加号+%_", calls[0].requestUrl!!.queryParameter("query"))
+        assertEquals("d&1", calls[0].requestUrl!!.queryParameter("conversationId"))
+        assertEquals("g1", calls[1].requestUrl!!.queryParameter("groupId"))
+        assertEquals("d1", calls[2].requestUrl!!.queryParameter("conversationId"))
+        assertEquals("g1", calls[3].requestUrl!!.queryParameter("groupId"))
+        assertEquals("/api/v1/messaging/conversations/d1/messages/m1/context", calls[4].path)
+        assertEquals("/api/v1/groups/g1/messages/m2/context", calls[5].path)
+    }
+
+    @Test
     fun `direct and group collaboration actions use scoped message endpoints`() = runBlocking {
         server.enqueue(jsonResponse(""))
         server.enqueue(jsonResponse(""))
@@ -669,7 +1059,8 @@ class HaoChatApiContractTest {
 
         val edited = api.editMessage("conversation-1", "message-1", "更新内容", group = false)
         val recalled = api.recallMessage("group-1", "message-2", group = true)
-        val important = api.sendMessage("conversation-1", "请确认", important = true)
+        val important = api.sendGroupMessage("group-1", "请确认", important = true,
+            deliveryReason = "紧急制度确认")
 
         val editRequest = server.takeRequest()
         val recallRequest = server.takeRequest()
@@ -679,7 +1070,9 @@ class HaoChatApiContractTest {
         assertEquals("更新内容", JSONObject(editRequest.body.readUtf8()).getString("content"))
         assertEquals("POST", recallRequest.method)
         assertEquals("/api/v1/groups/group-1/messages/message-2/recall", recallRequest.path)
-        assertTrue(JSONObject(importantRequest.body.readUtf8()).getBoolean("important"))
+        val importantBody = JSONObject(importantRequest.body.readUtf8())
+        assertTrue(importantBody.getBoolean("important"))
+        assertEquals("紧急制度确认", importantBody.getString("deliveryReason"))
         assertEquals(11, edited.sequence)
         assertTrue(recalled.recalledAt != null)
         assertTrue(important.important)
@@ -706,6 +1099,32 @@ class HaoChatApiContractTest {
         assertTrue(body.getString("clientMessageId").isNotBlank())
         assertEquals("SINGLE", body.getString("mode"))
         assertEquals(1, result.sourceCount)
+    }
+
+    @Test
+    fun `merged forward preserves selected order and requests server authorization`() = runBlocking {
+        server.enqueue(jsonResponse("""{"messageId":"forwarded-merged","sourceCount":3,"mode":"MERGED"}"""))
+
+        val result = api.forwardMessages(
+            sourceId = "group-1", sourceGroup = true, messageIds = listOf("message-3", "message-5", "message-8"),
+            targetId = "conversation-1", targetGroup = false, merged = true,
+        )
+
+        val request = server.takeRequest()
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("GROUP", body.getString("sourceType"))
+        assertEquals("DIRECT", body.getString("targetType"))
+        assertEquals("MERGED", body.getString("mode"))
+        assertEquals(listOf("message-3", "message-5", "message-8"),
+            (0 until body.getJSONArray("messageIds").length()).map { body.getJSONArray("messageIds").getString(it) })
+        assertEquals(3, result.sourceCount)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `forward rejects empty selections before network access`() {
+        runBlocking {
+            api.forwardMessages("group-1", true, emptyList(), "conversation-1", false, merged = true)
+        }
     }
 
     @Test
@@ -981,6 +1400,123 @@ class HaoChatApiContractTest {
         assertEquals("APPEAL", requests.single().requestType)
         assertEquals("APPROVED", requests.single().status)
     }
+
+    @Test
+    fun `mobile admin summaries use separated versioned endpoints and parse blockers`() = runBlocking {
+        server.enqueue(jsonResponse("""{"enterpriseAdmin":true,"platformOperator":false,
+            "operations":true,"securityAuditor":true,"trustedDevice":true}"""))
+        server.enqueue(jsonResponse("""{"dashboard":${adminDashboardJson("PLATFORM")},"tenants":[
+            {"id":"tenant-1","code":"demo","name":"演示企业","status":"ACTIVE","userCount":12,
+            "createdAt":"2026-12-17T00:00:00Z"}]}"""))
+        server.enqueue(jsonResponse("""{"dashboard":${adminDashboardJson("OPERATIONS")},
+            "readiness":{"runtimeStatus":"UP","storageStatus":"UP","backupStatus":"FRESH",
+            "backupAgeSeconds":120,"realtimeOutboxPending":2,"realtimeOutboxRetrying":1,
+            "webhookRetryPending":3,"webhookDeadLetters":1,"rtcControlFailures":0,
+            "capabilities":[{"name":"RTC_CALL","status":"BLOCKED",
+            "code":"BLOCKED_EXTERNAL_RTC_MEDIA_E2E","detail":"需外部媒体资源"}],
+            "generatedAt":"2026-12-17T00:00:00Z"},
+            "openPlatform":{"applications":2,"activeApplications":1,"webhooks":3,"activeWebhooks":2,
+            "bots":1,"activeBotInstallations":1,"retryingDeliveries":1,"deadLetters":0},
+            "riskAlerts":[],"auditEvents":[]}"""))
+
+        val access = api.adminAccess()
+        val platform = api.mobilePlatformSummary()
+        val operations = api.mobileOperationsSummary()
+
+        assertTrue(access.enterpriseAdmin)
+        assertTrue(access.trustedDevice)
+        assertEquals("demo", platform.tenants.single().code)
+        assertEquals("BLOCKED_EXTERNAL_RTC_MEDIA_E2E", operations.readiness.capabilities.single().code)
+        assertEquals(listOf(
+            "/api/v1/admin/access",
+            "/api/v1/admin/platform/mobile-summary?page=0&size=50",
+            "/api/v1/admin/operations/mobile-summary?page=0&size=50",
+        ), List(3) { server.takeRequest().path })
+    }
+
+    @Test
+    fun `rtc history is bounded and remains metadata only`() = runBlocking {
+        server.enqueue(jsonResponse("""[{"id":"call-1","conversationId":"conversation-1",
+            "initiatorUserId":"user-1","calleeUserId":"user-2","state":"TIMED_OUT",
+            "endReason":"NO_ANSWER","version":3,"createdAt":"2026-12-17T00:00:00Z",
+            "connectedAt":null,"endedAt":"2026-12-17T00:01:00Z"}]"""))
+
+        val history = api.rtcCallHistory(500)
+
+        val request = server.takeRequest()
+        assertEquals("/api/v1/rtc/calls?limit=50", request.path)
+        assertEquals("NO_ANSWER", history.single().endReason)
+    }
+
+    @Test
+    fun `tenant rtc quality summary is bounded and drops identities and raw media data`() = runBlocking {
+        server.enqueue(jsonResponse("""[{"id":"sample-1","callId":"call-1","actorUserId":"user-1",
+            "phase":"CONNECTED","networkType":"WIFI","qualityLevel":"POOR","rttMs":300,
+            "jitterMs":40,"packetLossPercent":3.5,"bitrateKbps":128,"frameRate":null,
+            "degradationReason":"AUDIO_FIRST","failureCode":null,
+            "sampledAt":"2026-12-17T00:00:00Z"}]"""))
+
+        val summary = api.rtcTenantQualitySummary(500)
+
+        assertEquals("/api/v1/admin/enterprise/rtc/quality-audit?limit=50", server.takeRequest().path)
+        assertEquals("POOR", summary.single().qualityLevel)
+        assertEquals("AUDIO_FIRST", summary.single().degradationReason)
+    }
+
+    @Test
+    fun `mobile rtc policy change uses reasoned tenant-only endpoint`() = runBlocking {
+        val response = """{"enabled":true,"mediaEnabled":false,"audioEnabled":true,"videoEnabled":false,
+            "qualityTelemetryEnabled":true,"weakNetworkAudioFirst":true,"allowedMemberType":"INTERNAL_ONLY",
+            "maxConcurrentCalls":10,"maxConcurrentVideoCalls":2,"ringTimeoutSeconds":30,
+            "reconnectTimeoutSeconds":20}"""
+        server.enqueue(jsonResponse(response))
+        val current = com.haochat.mobile.model.RtcTenantPolicy(true, false, true, false, true, true,
+            "INTERNAL_ONLY", 10, 2, 30, 20)
+
+        api.updateRtcTenantPolicy(current, true, true, false, true,
+            "移动端调整通话范围", "CONFIRM_RTC_POLICY_CHANGE")
+
+        val request = server.takeRequest()
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("PATCH", request.method)
+        assertEquals("/api/v1/admin/enterprise/rtc/policy/mobile", request.path)
+        assertEquals("移动端调整通话范围", body.getString("reason"))
+        assertFalse(body.getBoolean("mediaEnabled"))
+        assertTrue(body.getString("idempotencyKey").isNotBlank())
+    }
+
+    @Test
+    fun `mobile member lifecycle command carries idempotency key`() = runBlocking {
+        server.enqueue(jsonResponse("""{"id":"user-2","username":"member","displayName":"成员",
+            "status":"FROZEN","role":"MEMBER","updatedAt":"2026-12-17T00:00:00Z"}"""))
+
+        api.changeLifecycle("user-2", "FREEZE", "移动端安全处置", "FREEZE_ACCOUNT")
+
+        val request = server.takeRequest()
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("/api/v1/identity/lifecycle/users/user-2/transitions", request.path)
+        assertEquals("FREEZE", body.getString("action"))
+        assertTrue(body.getString("idempotencyKey").isNotBlank())
+    }
+
+    @Test
+    fun `mobile risk alert action carries idempotency key`() = runBlocking {
+        server.enqueue(jsonResponse("""{"id":"alert-1","tenantId":"tenant-1","type":"LOGIN_RISK",
+            "severity":"HIGH","title":"异常登录","summary":"低敏摘要","status":"RESOLVED",
+            "occurrenceCount":1,"lastSeenAt":"2026-12-17T00:00:00Z"}"""))
+
+        api.handleRiskAlert("alert-1", "RESOLVED", "已完成账号隔离", "CONFIRM_ALERT_HANDLING")
+
+        val request = server.takeRequest()
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("/api/v1/admin/operations/risk-alerts/alert-1", request.path)
+        assertEquals("RESOLVED", body.getString("status"))
+        assertTrue(body.getString("idempotencyKey").isNotBlank())
+    }
+
+    private fun adminDashboardJson(domain: String) = """{"domain":"$domain","tenantCount":1,
+        "activeUsers":12,"messages":30,"files":4,"approvals":2,"clockRecords":10,"openAlerts":1,
+        "generatedAt":"2026-12-17T00:00:00Z"}"""
 
     private fun jsonResponse(body: String, status: Int = 200) = MockResponse()
         .setResponseCode(status)

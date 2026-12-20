@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "haochat.offline-images.v1",
+  "platform": "linux/amd64",
+  "images": [
+    {"name": "application", "source": "SET_TO_APPROVED_REGISTRY", "reference": "SET_AFTER_BUILD:name@sha256:<digest>", "archive": "haochat-application.tar"},
+    {"name": "postgresql", "source": "https://hub.docker.com/_/postgres", "reference": "postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2", "archive": "postgres-17.7-alpine.tar"},
+    {"name": "redis", "source": "https://hub.docker.com/_/redis", "reference": "redis@sha256:4eec4565e45aa0b3966554c866bc73211e281b0b3d89fe9a33c982e6faca809d", "archive": "redis-8.4.0-alpine.tar"},
+    {"name": "prometheus", "source": "https://hub.docker.com/r/prom/prometheus", "reference": "prom/prometheus@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038", "archive": "prometheus-3.7.3.tar"}
+  ]
+}

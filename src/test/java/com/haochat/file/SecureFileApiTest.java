@@ -58,6 +58,7 @@ class SecureFileApiTest {
         jdbc.execute("DELETE FROM tenant_file_policies");
         jdbc.execute("DELETE FROM audit_events");
         jdbc.execute("DELETE FROM auth_sessions");
+        jdbc.execute("DELETE FROM identity_verification_challenges");
         jdbc.execute("DELETE FROM invitations");
         jdbc.execute("DELETE FROM users");
         jdbc.execute("DELETE FROM login_attempts");
@@ -188,8 +189,23 @@ class SecureFileApiTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(put("/api/v1/files/policy").header("Authorization", bearer(accounts.ownerToken()))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"externalSharingEnabled\":true,\"watermarkEnabled\":true}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.externalSharingEnabled").value(true));
+                        .content("{\"externalSharingEnabled\":true,\"watermarkEnabled\":true,"
+                                + "\"retentionDays\":90,\"dynamicWatermarkEnabled\":true,"
+                                + "\"externalOfficeEnabled\":false,"
+                                + "\"externalOfficeAdapter\":\"onlyoffice-compatible\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.externalSharingEnabled").value(true))
+                .andExpect(jsonPath("$.retentionDays").value(90))
+                .andExpect(jsonPath("$.dynamicWatermarkEnabled").value(true))
+                .andExpect(jsonPath("$.externalOfficeEnabled").value(false))
+                .andExpect(jsonPath("$.externalOfficeAdapter").value("disabled"));
+
+        mockMvc.perform(get("/api/v1/admin/enterprise/documents/audit")
+                        .header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/admin/enterprise/documents/audit")
+                        .header("Authorization", bearer(accounts.ownerToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.eventType == 'TENANT_FILE_POLICY_CHANGED')]").exists());
 
         mockMvc.perform(delete("/api/v1/files/{id}", fileId)
                         .header("Authorization", bearer(accounts.ownerToken())).contentType(MediaType.APPLICATION_JSON)

@@ -1,0 +1,224 @@
+name: ${HAOCHAT_COMPOSE_PROJECT_NAME:?set a unique HAOCHAT_COMPOSE_PROJECT_NAME}
+
+services:
+  postgres:
+    image: postgres@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${HAOCHAT_DB_NAME:-haochat}
+      POSTGRES_USER: ${HAOCHAT_DB_USERNAME:-haochat}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    networks:
+      - data
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+      - /var/run/postgresql:size=16m,nosuid,nodev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4g
+
+  redis:
+    image: redis@sha256:4eec4565e45aa0b3966554c866bc73211e281b0b3d89fe9a33c982e6faca809d
+    restart: unless-stopped
+    entrypoint: ["/opt/haochat/redis-entrypoint.sh"]
+    environment:
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+    secrets:
+      - redis_password
+    configs:
+      - source: redis_entrypoint
+        target: /opt/haochat/redis-entrypoint.sh
+        mode: 0555
+    networks:
+      - data
+    volumes:
+      - redis-data:/data
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+      - /run/haochat-redis:size=4m,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$(cat /run/secrets/redis_password)\" ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+
+  app:
+    image: ${HAOCHAT_APP_IMAGE:?set HAOCHAT_APP_IMAGE to an immutable name@sha256 digest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      HAOCHAT_ENVIRONMENT: production
+      HAOCHAT_PUBLIC_BASE_URL: ${HAOCHAT_PUBLIC_BASE_URL:?set the external HTTPS base URL}
+      HAOCHAT_TRUSTED_PROXY_HOPS: ${HAOCHAT_TRUSTED_PROXY_HOPS:?set explicit trusted proxy hops}
+      HAOCHAT_DB_URL: jdbc:postgresql://postgres:5432/${HAOCHAT_DB_NAME:-haochat}
+      HAOCHAT_DB_USERNAME: ${HAOCHAT_DB_USERNAME:-haochat}
+      HAOCHAT_DB_PASSWORD_FILE: /run/secrets/db_password
+      HAOCHAT_REDIS_HOST: redis
+      HAOCHAT_REDIS_PORT: "6379"
+      HAOCHAT_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      HAOCHAT_METRICS_TOKEN_FILE: /run/secrets/metrics_token
+      HAOCHAT_FILES_STORAGE_PATH: /var/lib/haochat/files
+      HAOCHAT_BACKUP_MARKER_PATH: /var/lib/haochat/operations/last-backup-epoch
+      HAOCHAT_MIN_FREE_BYTES: ${HAOCHAT_MIN_FREE_BYTES:-1073741824}
+      HAOCHAT_DOCTOR_ALLOW_PENDING_MIGRATIONS: ${HAOCHAT_DOCTOR_ALLOW_PENDING_MIGRATIONS:-false}
+      HAOCHAT_INSTANCE_ID: ${HAOCHAT_INSTANCE_ID:?set a stable unique instance id}
+      HAOCHAT_BOOTSTRAP_ENABLED: ${HAOCHAT_BOOTSTRAP_ENABLED:-false}
+      HAOCHAT_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      HAOCHAT_DEBUG: "false"
+      HAOCHAT_LOCAL_REVIEW_DEVICE_CODE_ENABLED: "false"
+      HAOCHAT_LOCAL_REVIEW_VERIFICATION_CODE_ENABLED: "false"
+      HAOCHAT_OPEN_PLATFORM_WEBHOOKS_ENABLED: ${HAOCHAT_OPEN_PLATFORM_WEBHOOKS_ENABLED:-false}
+      HAOCHAT_OPEN_PLATFORM_WEBHOOK_PREFLIGHT_URL: ${HAOCHAT_OPEN_PLATFORM_WEBHOOK_PREFLIGHT_URL:-}
+      HAOCHAT_OPEN_PLATFORM_SIGNING_MASTER_KEY_FILE: /run/secrets/open_platform_signing_master_key
+      HAOCHAT_RTC_ENABLED: ${HAOCHAT_RTC_ENABLED:-false}
+      HAOCHAT_RTC_ADAPTER: ${HAOCHAT_RTC_ADAPTER:-disabled}
+      HAOCHAT_RTC_STUN_URLS: ${HAOCHAT_RTC_STUN_URLS:-}
+      HAOCHAT_RTC_CREDENTIAL_TTL_SECONDS: ${HAOCHAT_RTC_CREDENTIAL_TTL_SECONDS:-600}
+      HAOCHAT_RTC_SIGNALING_VERSION: ${HAOCHAT_RTC_SIGNALING_VERSION:-v1}
+      HAOCHAT_RTC_TURN_URLS: ${HAOCHAT_RTC_TURN_URLS:-}
+      HAOCHAT_RTC_PREFLIGHT_HOST: ${HAOCHAT_RTC_PREFLIGHT_HOST:-}
+      HAOCHAT_RTC_PREFLIGHT_PORT: ${HAOCHAT_RTC_PREFLIGHT_PORT:-3478}
+      HAOCHAT_RTC_TURN_SHARED_SECRET_FILE: /run/secrets/rtc_turn_shared_secret
+      HAOCHAT_RTC_MEETING_ADAPTER: ${HAOCHAT_RTC_MEETING_ADAPTER:-disabled}
+      HAOCHAT_DOCUMENT_OFFICE_ADAPTER: ${HAOCHAT_DOCUMENT_OFFICE_ADAPTER:-disabled}
+      HAOCHAT_DOCUMENT_OFFICE_ENDPOINT: ${HAOCHAT_DOCUMENT_OFFICE_ENDPOINT:-}
+      HAOCHAT_DOCUMENT_OFFICE_CALLBACK_SECRET_FILE: /run/secrets/office_callback_secret
+      JAVA_TOOL_OPTIONS: ${HAOCHAT_JAVA_TOOL_OPTIONS:--Xms512m -Xmx1536m -XX:MaxMetaspaceSize=384m -XX:+ExitOnOutOfMemoryError}
+    secrets:
+      - db_password
+      - redis_password
+      - metrics_token
+      - open_platform_signing_master_key
+      - bootstrap_token
+      - rtc_turn_shared_secret
+      - office_callback_secret
+    networks:
+      - edge
+      - data
+      - operations
+    ports:
+      - "127.0.0.1:${HAOCHAT_BIND_PORT:-18080}:8080"
+    volumes:
+      - app-files:/var/lib/haochat/files
+      - operations-state:/var/lib/haochat/operations
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 2g
+
+  prometheus:
+    image: prom/prometheus@sha256:49214755b6153f90a597adcbff0252cc61069f8ab69ce8411285cd4a560e8038
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    secrets:
+      - metrics_token
+    configs:
+      - source: prometheus_config
+        target: /etc/prometheus/prometheus.yml
+      - source: alert_rules
+        target: /etc/prometheus/rules/haochat-alerts.yml
+    networks:
+      - edge
+      - operations
+    ports:
+      - "127.0.0.1:${HAOCHAT_PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - prometheus-data:/prometheus
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+
+secrets:
+  db_password:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/db_password
+  redis_password:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/redis_password
+  metrics_token:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/metrics_token
+  open_platform_signing_master_key:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/open_platform_signing_master_key
+  bootstrap_token:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/bootstrap_token
+  rtc_turn_shared_secret:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/rtc_turn_shared_secret
+  office_callback_secret:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/office_callback_secret
+
+configs:
+  redis_entrypoint:
+    file: ./redis-entrypoint.sh
+  prometheus_config:
+    file: ./observability/prometheus.yml
+  alert_rules:
+    file: ./observability/haochat-alerts.yml
+
+networks:
+  edge:
+  data:
+    internal: true
+  operations:
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:
+  app-files:
+  operations-state:
+  prometheus-data:

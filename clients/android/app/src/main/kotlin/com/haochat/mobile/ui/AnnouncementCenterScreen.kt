@@ -1,14 +1,18 @@
 package com.haochat.mobile.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.haochat.mobile.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -18,60 +22,92 @@ import androidx.compose.ui.unit.sp
 import com.haochat.mobile.MainUiState
 import com.haochat.mobile.MainViewModel
 import com.haochat.mobile.model.GroupAnnouncement
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AnnouncementCenter(state: MainUiState, viewModel: MainViewModel) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf("ALL") }
-    val visible = remember(state.announcements, query, filter) {
-        filterAnnouncements(state.announcements, query, filter)
+    var query by remember(state.session) { mutableStateOf("") }
+    var filter by remember(state.session) { mutableStateOf("ALL") }
+    val target = state.announcementTarget
+    val allowed = remember(state.groups, state.announcements) {
+        val groups = state.groups.map { it.id }.toSet()
+        state.announcements.filter { it.groupId in groups }
     }
-    val summary = remember(state.announcements) { announcementSummary(state.announcements) }
+    val visible = remember(allowed, query, filter, target) {
+        if (target == null) filterAnnouncements(allowed, query, filter)
+        else allowed.filter { it.key == target }
+    }
+    val summary = remember(allowed) { announcementSummary(allowed) }
     val sections = remember(visible) { announcementSections(visible) }
-    BackHandler(onBack = viewModel::closeAnnouncements)
+    val back: () -> Unit = {
+        when {
+            target != null -> viewModel.announcementCenter.showAll()
+            query.isNotEmpty() -> query = ""
+            filter != "ALL" -> filter = "ALL"
+            else -> viewModel.closeAnnouncements()
+        }
+    }
+    BackHandler(onBack = back)
     Surface(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
-                HaoChatDetailTopBar("群公告", viewModel::closeAnnouncements, subtitle = "重要信息确认") {
-                        IconButton(viewModel::loadAnnouncements) { Icon(Icons.Default.Refresh, "刷新公告") }
+                HaoChatDetailTopBar(if (target == null) "群公告" else "公告详情", back,
+                    subtitle = "每个群展示最新一条") {
+                        IconButton(viewModel::loadAnnouncements, enabled = !state.announcementLoading && state.announcementSending == null) { Icon(Icons.Default.Refresh, "刷新公告") }
                 }
             },
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                HaoChatHeroCard(
-                    eyebrow = "群协作",
-                    title = if (summary.pending == 0) "公告已全部确认" else "${summary.pending} 条公告待确认",
-                    supportingText = "已确认 ${summary.confirmed} 条 · 每个群展示最新一条",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    icon = Icons.Default.Campaign,
-                )
-                OutlinedTextField(
-                    query, { query = it.take(100) }, Modifier.fillMaxWidth().padding(16.dp),
-                    placeholder = { Text("搜索群名、公告或发布人") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                    singleLine = true,
-                )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    announcementFilters().forEach { option ->
-                        FilterChip(filter == option.first, { filter = option.first }, label = { Text(option.second) })
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding)) {
+                if (state.announcementLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (target == null) Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column {
+                        HaoChatSearchBar(
+                            value = query,
+                            onValueChange = { query = it.take(100) },
+                            placeholder = "搜索群名、公告或发布人",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            announcementFilters().forEach { (value, title) ->
+                                val count = when (value) {
+                                    "PENDING" -> summary.pending
+                                    "CONFIRMED" -> summary.confirmed
+                                    else -> allowed.size
+                                }
+                                FilterChip(filter == value, { filter = value }, label = { Text("$title $count") })
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
-                if (visible.isEmpty()) {
-                    EmptyState(if (state.announcements.isEmpty()) "暂无群公告" else "未找到公告",
-                        if (state.announcements.isEmpty()) "你所在群聊的最新公告会显示在这里" else "请调整关键词或确认状态",
-                        Modifier.weight(1f))
-                } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (target != null) item {
+                        TextButton(viewModel.announcementCenter::showAll) { Text("返回全部公告") }
+                    }
+                    state.announcementIssue?.let { issue ->
+                        item { TextButton(viewModel::loadAnnouncements, enabled = state.announcementSending == null) {
+                            Text("$issue · 重试")
+                        } }
+                    }
+                    if (visible.isEmpty() && !state.announcementLoading && state.announcementIssue == null) item {
+                        Text(when {
+                            target != null -> "公告暂不可见，请返回列表刷新"
+                            allowed.isEmpty() -> "暂无可见的群公告"
+                            else -> "没有匹配的公告，请调整关键词或确认状态"
+                        }, Modifier.padding(vertical = 20.dp))
+                    }
                     sections.forEach { section ->
-                        item(key = "announcement-section-${section.title}") {
+                        if (target == null) item(key = "announcement-section-${section.title}") {
                             Text("${section.title} · ${section.items.size}", fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                         }
-                        items(section.items, key = { it.id }) { announcement ->
-                            AnnouncementCard(announcement) { viewModel.confirmAnnouncement(announcement) }
+                        items(section.items, key = { "${it.groupId.length}:${it.groupId}${it.id}" }) { announcement ->
+                            AnnouncementCard(announcement, target != null, state.announcementSending == null,
+                                state.announcementSending == announcement.key) {
+                                viewModel.confirmAnnouncement(announcement)
+                            }
                         }
                     }
                 }
@@ -81,33 +117,39 @@ internal fun AnnouncementCenter(state: MainUiState, viewModel: MainViewModel) {
 }
 
 @Composable
-private fun AnnouncementCard(announcement: GroupAnnouncement, onConfirm: () -> Unit) {
-    var expanded by rememberSaveable(announcement.id) { mutableStateOf(false) }
+private fun AnnouncementCard(
+    announcement: GroupAnnouncement, detail: Boolean, enabled: Boolean, sending: Boolean, onConfirm: () -> Unit,
+) {
+    var expanded by remember(announcement.key, detail) { mutableStateOf(detail) }
+    var overflow by remember(announcement.key) { mutableStateOf(false) }
     val preview = announcementPreview(announcement.content, expanded)
-    Card(Modifier.fillMaxWidth()) {
+    HaoChatCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Campaign, null, tint = MaterialTheme.colorScheme.primary)
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Icon(Icons.Default.Campaign, null, Modifier.padding(8.dp).size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(announcement.groupName, fontWeight = FontWeight.SemiBold)
-                    Text("${announcement.publishedByDisplayName} · ${formatAnnouncementTime(announcement.publishedAt)}",
+                    Text("${announcement.publishedByDisplayName} · ${EventTime.SHORT.display(announcement.publishedAt)}",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                 }
-                if (announcement.confirmedByMe) AssistChip(onClick = {}, enabled = false,
-                    label = { Text("已确认") })
+                if (announcement.confirmedByMe) HaoChatStatusBadge("已确认")
             }
-            Text(preview, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
-            if (announcement.content.length > 120) {
+            Text(preview, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
+            if (!detail && (announcement.content.length > 120 || overflow || expanded)) {
                 TextButton({ expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
                     Text(if (expanded) "收起" else "展开阅读全文")
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("${announcement.confirmedCount} 人已确认", fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 if (!announcement.confirmedByMe) {
-                    Button(onConfirm) { Text("确认收到") }
+                    Button(onConfirm, enabled = enabled) { Text(if (sending) "确认中" else "确认收到") }
                 }
             }
         }
@@ -152,7 +194,3 @@ internal fun announcementSections(announcements: List<GroupAnnouncement>): List<
 
 internal fun announcementPreview(content: String, expanded: Boolean): String =
     if (expanded || content.length <= 120) content else content.take(120).trimEnd() + "…"
-
-private fun formatAnnouncementTime(raw: String): String = runCatching {
-    DateTimeFormatter.ofPattern("M月d日 HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault()))
-}.getOrDefault(raw)

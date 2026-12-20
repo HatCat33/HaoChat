@@ -12,8 +12,9 @@ $java = Join-Path $javaHome "bin\java.exe"
 $stateDirectory = Join-Path $projectRoot "target\user-review"
 $pidPath = Join-Path $stateDirectory "haochat.pid"
 $portPath = Join-Path $stateDirectory "haochat.port"
-$stdoutPath = Join-Path $stateDirectory "haochat.out.log"
-$stderrPath = Join-Path $stateDirectory "haochat.err.log"
+$logDirectory = 'F:\HaoChat-LocalData\user-review'
+$stdoutPath = Join-Path $logDirectory "haochat.out.log"
+$stderrPath = Join-Path $logDirectory "haochat.err.log"
 
 function Test-DockerReady {
     $previousErrorActionPreference = $ErrorActionPreference
@@ -34,6 +35,7 @@ if (-not (Test-Path -LiteralPath $java)) {
 $env:JAVA_HOME = $javaHome
 $env:Path = "$javaHome\bin;$env:Path"
 New-Item -ItemType Directory -Path $stateDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 
 if (Test-Path -LiteralPath $pidPath) {
     $existingPid = [int](Get-Content -LiteralPath $pidPath -Raw)
@@ -71,7 +73,10 @@ try {
     }
 
     if (-not $SkipVerify) {
-        & ".\mvnw.cmd" verify
+        $evidence = Join-Path $logDirectory (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
+        New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+        & ".\mvnw.cmd" "-Dsurefire.reportsDirectory=$evidence\surefire" "-Djacoco.destFile=$evidence\jacoco.exec" `
+            "-Djacoco.dataFile=$evidence\jacoco.exec" "-Dhaochat.coverageDirectory=$evidence\coverage" verify
         if ($LASTEXITCODE -ne 0) {
             throw "自动化测试未通过，审核环境未启动。"
         }
@@ -113,8 +118,8 @@ try {
     }
     $process = Start-Process `
         -FilePath $java `
-        -ArgumentList "-Xms256m", "-Xmx1g", "-XX:MaxMetaspaceSize=384m", "-XX:+HeapDumpOnOutOfMemoryError", `
-            "-XX:HeapDumpPath=target\user-review", "-jar", $jar.FullName, "--server.port=$applicationPort" `
+        -ArgumentList "-Xms256m", "-Xmx1g", "-XX:MaxMetaspaceSize=384m", `
+            "-XX:ErrorFile=$logDirectory\hs_err_pid%p.log", "-jar", $jar.FullName, "--server.port=$applicationPort" `
         -WorkingDirectory $projectRoot `
         -RedirectStandardOutput $stdoutPath `
         -RedirectStandardError $stderrPath `
@@ -162,7 +167,7 @@ try {
     Write-Output "审核环境已就绪。"
     Write-Output "健康检查：http://127.0.0.1:$applicationPort/actuator/health"
     Write-Output "聊天页面：http://127.0.0.1:$applicationPort/chat"
-    Write-Output "日志目录：$stateDirectory"
+    Write-Output "日志目录：$logDirectory"
 
     if ($CreateDemoAccounts) {
         $tenantCode = "demo-$((Get-Date).ToString('yyyyMMddHHmmss'))"

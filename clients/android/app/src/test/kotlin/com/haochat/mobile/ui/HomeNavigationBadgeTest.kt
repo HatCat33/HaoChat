@@ -9,6 +9,35 @@ import org.junit.Test
 import kotlin.test.assertEquals
 
 class HomeNavigationBadgeTest {
+    @Test fun everyTabHasAnExplicitReselectAction() {
+        for (source in HomeSection.entries) for (target in HomeSection.entries) {
+            val expected = if (source != target) HomeTap.CHANGE else
+                if (source == HomeSection.MESSAGES) HomeTap.NEXT_UNREAD else HomeTap.TOP
+            assertEquals(expected, homeTap(source, target))
+        }
+    }
+
+    @Test fun positionsAreIndependentAcrossTabsAndAccounts() {
+        val positions = HomePositions()
+        val people = positions.position(HomeSection.DIRECTORY)
+        positions.organization = true
+        kotlin.test.assertNotSame(people, positions.position(HomeSection.DIRECTORY))
+        assertEquals(4, HomeSection.entries.map(positions::position).distinct().size)
+        val another = HomePositions()
+        kotlin.test.assertNotSame(positions.profile, another.profile)
+        kotlin.test.assertFalse(another.organization)
+    }
+
+    @Test fun returningWithoutChangingDirectoryCriteriaKeepsPosition() {
+        val positions = HomePositions()
+        val initial = DirectoryFilter("张", "team", ContactDirectoryCategory.INTERNAL)
+        assertEquals(false, positions.changed(initial))
+        assertEquals(false, positions.changed(initial.copy()))
+        assertEquals(true, positions.changed(initial.copy(query = "陈")))
+        assertEquals(true, positions.changed(initial.copy(department = null)))
+        assertEquals(true, positions.changed(initial.copy(category = ContactDirectoryCategory.FAVORITES)))
+    }
+
     @Test
     fun `message badge sums real direct and group unread while normalizing negative values`() {
         val badges = homeNavigationBadges(

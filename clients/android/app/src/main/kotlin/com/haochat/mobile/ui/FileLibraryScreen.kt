@@ -51,6 +51,17 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import com.haochat.mobile.*
 import com.haochat.mobile.model.*
+import com.haochat.mobile.files.canReadVersions
+import com.haochat.mobile.files.canPreviewInternally
+import com.haochat.mobile.messaging.ForwardRecipient
+import com.haochat.mobile.messaging.recipient
+import com.haochat.mobile.files.canRestoreVersion
+import com.haochat.mobile.files.canCopyBinary
+import com.haochat.mobile.files.canUploadBinaryVersion
+import com.haochat.mobile.files.isNativeDocument
+import com.haochat.mobile.files.downloadFileName
+import com.haochat.mobile.files.downloadMediaType
+import com.haochat.mobile.files.canOpenExternalViewer
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,9 +70,6 @@ import com.haochat.sync.copyLimited
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlinx.coroutines.delay
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 
 
@@ -72,64 +80,33 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
-    var renameFile by remember { mutableStateOf<SecureFile?>(null) }
-    var deleteFile by remember { mutableStateOf<SecureFile?>(null) }
-    var moveFile by remember { mutableStateOf<SecureFile?>(null) }
-    var copyFile by remember { mutableStateOf<SecureFile?>(null) }
-    var sendFile by remember { mutableStateOf<SecureFile?>(null) }
-    var restoreVersion by remember { mutableStateOf<FileVersion?>(null) }
-    val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                        val name = queryDisplayName(context, uri)
-                        val bytes = context.contentResolver.openInputStream(uri)?.use(::readLimited)
-                            ?: error("无法读取所选文件")
-                        Triple(name, type, bytes)
-                    }
-                }.onSuccess { (name, type, bytes) -> viewModel.uploadLibraryFile(name, type, bytes) }
-                    .onFailure { viewModel.showError(it.message ?: "无法读取所选文件") }
-            }
-        }
-    }
-    val versionUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val file = state.selectedLibraryFile
-        if (uri != null && file != null) {
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                        val name = queryDisplayName(context, uri)
-                        val bytes = context.contentResolver.openInputStream(uri)?.use(::readLimited)
-                            ?: error("无法读取所选文件")
-                        Triple(name, type, bytes)
-                    }
-                }.onSuccess { (name, type, bytes) ->
-                    viewModel.uploadLibraryFileVersion(file.id, name, type, bytes)
-                }.onFailure { viewModel.showError(it.message ?: "无法读取所选文件") }
-            }
-        }
-    }
+    var pendingDownloadGuard by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    val selectUpload = rememberFileSelection(state, viewModel)
+    var preview by remember(state.session, state.selectedLibraryFile) { mutableStateOf<(() -> Boolean)?>(null) }
+    var renameFile by remember(state.session, state.selectedLibraryFile) { mutableStateOf<SecureFile?>(null) }
+    var deleteFile by remember(state.session, state.selectedLibraryFile) { mutableStateOf<SecureFile?>(null) }
+    var moveFile by remember(state.session, state.selectedLibraryFile) { mutableStateOf<SecureFile?>(null) }
+    var copyFile by remember(state.session, state.selectedLibraryFile) { mutableStateOf<SecureFile?>(null) }
+    var sendFile by remember(state.session, state.selectedLibraryFile) { mutableStateOf<SecureFile?>(null) }
+    var restoreVersion by remember(state.session, state.selectedLibraryFile) { mutableStateOf<FileVersion?>(null) }
     val downloadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result: ActivityResult ->
         val pending = pendingDownload
+        val guard = pendingDownloadGuard
         val uri = result.data?.data
-        if (result.resultCode == android.app.Activity.RESULT_OK && pending != null && uri != null) {
+        if (result.resultCode == android.app.Activity.RESULT_OK && pending != null && uri != null && guard != null) {
             scope.launch {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use {
-                        viewModel.writeFileContent(pending.fileId, "DOWNLOAD", it, MAX_DOWNLOAD_BYTES)
-                    } ?: error("无法写入所选位置")
-                }.onFailure {
-                    runCatching { context.contentResolver.delete(uri, null, null) }
-                    viewModel.showError(it.message ?: "文件保存失败")
-                }
+                saveControlledFile(context, viewModel, pending.fileId, uri, guard)
             }
         }
         pendingDownload = null
+        pendingDownloadGuard = null
     }
     Surface(Modifier.fillMaxSize()) {
+        val selected = state.selectedLibraryFile
+        val current = preview
+        if (selected != null && selected.canPreviewInternally() && current != null && current()) {
+            ControlledPreview(selected, current, { viewModel.previewContent(selected) }, { preview = null })
+        } else Box(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 HaoChatDetailTopBar(
@@ -139,26 +116,45 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
                 ) {
                         if (state.selectedLibraryFile == null) {
                             if (state.fileLibraryStatus == "AVAILABLE") {
-                                IconButton({ uploadLauncher.launch(arrayOf("*/*")) }) {
+                                IconButton({
+                                    selectUpload(null)
+                                }, enabled = state.fileWorkspace.canWrite) {
                                     Icon(Icons.Default.UploadFile, "上传文件")
                                 }
                             }
-                            IconButton(viewModel::loadFileLibrary) { Icon(Icons.Default.Refresh, "刷新文件") }
+                            IconButton(viewModel::loadFileLibrary, enabled = !state.fileWorkspace.writing) { Icon(Icons.Default.Refresh, "刷新文件") }
                         }
                 }
             },
         ) { padding ->
+            Column(Modifier.padding(padding).fillMaxSize()) {
+            FileWorkspaceFeedback(state, viewModel::loadFileLibrary)
+            if (state.fileWorkspace.opening) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
             state.selectedLibraryFile?.let { file ->
                 FileLibraryDetail(
                     file,
                     versions = state.fileVersions,
                     versionsLoading = state.fileVersionsLoading,
-                    onPreview = { scope.launch { previewFile(context, viewModel, file.id) } },
+                    versionsError = state.fileWorkspace.versionsError,
+                    enabled = state.fileWorkspace.canWrite,
+                    onRetryVersions = viewModel.fileLibraryController::retryVersions,
+                    onInternalPreview = {
+                        if (file.canPreviewInternally()) preview = viewModel.fileLibraryController.transferGuard()
+                    },
+                    onPreview = {
+                        val guard = viewModel.fileLibraryController.transferGuard()
+                        scope.launch { previewFile(context, viewModel, file.id, guard) }
+                    },
                     onDownload = {
-                        pendingDownload = PendingDownload(file.id, file.displayName, file.mediaType)
+                        pendingDownload = PendingDownload(file.id, file.downloadFileName(), file.downloadMediaType())
+                        pendingDownloadGuard = viewModel.fileLibraryController.transferGuard()
                         downloadLauncher.launch(
                             Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType(file.mediaType).putExtra(Intent.EXTRA_TITLE, file.displayName),
+                                .setType(file.downloadMediaType()).putExtra(Intent.EXTRA_TITLE, file.downloadFileName()),
                         )
                     },
                     onRename = { renameFile = file },
@@ -166,11 +162,20 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
                     onMove = { moveFile = file },
                     onCopy = { copyFile = file },
                     onSend = { sendFile = file },
-                    onUploadVersion = { versionUploadLauncher.launch(arrayOf("*/*")) },
+                    onUploadVersion = {
+                        selectUpload(file)
+                    },
                     onRestoreVersion = { restoreVersion = it },
-                    modifier = Modifier.padding(padding),
+                    onOpenDocumentCenter = viewModel::openDocumentCenterFromFile,
+                    modifier = Modifier.weight(1f),
                 )
-            } ?: FileLibraryList(state, viewModel, Modifier.padding(padding))
+            } ?: FileLibraryList(state, viewModel, Modifier.weight(1f))
+            }
+            }
+        }
+        }
+        if (state.selectedLibraryFile != null && state.notificationPreference?.dynamicWatermarkEnabled != false) {
+            SensitiveWatermark(state, Modifier.fillMaxSize())
         }
     }
     renameFile?.let { file ->
@@ -221,9 +226,9 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
             conversations = state.conversations,
             groups = state.groups,
             onDismiss = { sendFile = null },
-        ) { targetId, group ->
+        ) { target ->
             sendFile = null
-            viewModel.sendLibraryFile(file.id, targetId, group)
+            viewModel.fileLibraryController.send(file, target)
         }
     }
     restoreVersion?.let { version ->
@@ -231,12 +236,15 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
         AlertDialog(
             onDismissRequest = { restoreVersion = null },
             title = { Text("恢复 v${version.versionNo}？") },
-            text = { Text("系统会把该历史内容创建为新的最新版本，已有版本和审计记录不会被覆盖。") },
+            text = { Text("「${file?.displayName.orEmpty()}」当前为 v${file?.currentVersion}。" +
+                "将把 v${version.versionNo} 的内容创建为新版本，已有版本和审计记录不会被覆盖。") },
             confirmButton = {
                 Button({
                     restoreVersion = null
                     if (file != null) viewModel.restoreLibraryFileVersion(file.id, version.versionNo)
-                }) { Text("确认恢复") }
+                }, enabled = file?.canRestoreVersion() == true && version in state.fileVersions &&
+                    state.fileWorkspace.canWrite && !state.fileVersionsLoading &&
+                    state.fileWorkspace.versionsError == null) { Text("确认恢复") }
             },
             dismissButton = { TextButton({ restoreVersion = null }) { Text("取消") } },
         )
@@ -244,41 +252,71 @@ internal fun FileLibraryCenter(state: MainUiState, viewModel: MainViewModel) {
 }
 
 @Composable
+private fun FileWorkspaceFeedback(state: MainUiState, onReload: () -> Unit) {
+    val feedback = state.fileWorkspace
+    if (feedback.writing) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("正在提交，请稍候…", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall)
+    }
+    feedback.receipt?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodyMedium)
+    }
+    (feedback.error ?: feedback.versionsError?.takeIf { state.selectedLibraryFile == null })?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium)
+    }
+    if (feedback.writeBlocked && state.selectedLibraryFile != null) {
+        OutlinedButton(onReload, Modifier.padding(horizontal = 16.dp),
+            enabled = !feedback.loading && !feedback.writing) { Text("刷新核对文件状态") }
+    }
+}
+
+@Composable
 private fun FileLibraryList(state: MainUiState, viewModel: MainViewModel, modifier: Modifier) {
     var sort by rememberSaveable(state.fileLibraryStatus) { mutableStateOf("NEWEST") }
-    Column(modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = if (state.fileLibraryStatus == "AVAILABLE") 0 else 1) {
-            Tab(state.fileLibraryStatus == "AVAILABLE", { viewModel.selectFileLibraryStatus("AVAILABLE") },
-                text = { Text("可用文件") })
-            Tab(state.fileLibraryStatus == "DELETED", { viewModel.selectFileLibraryStatus("DELETED") },
-                text = { Text("回收站") })
-        }
-        OutlinedTextField(
-            value = state.fileLibraryQuery,
-            onValueChange = viewModel::searchFileLibrary,
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            label = { Text("搜索文件") },
-            placeholder = { Text("至少输入 2 个字符") },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            trailingIcon = {
-                if (state.fileLibrarySearching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            },
-            singleLine = true,
-        )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            fileLocationFilters().forEach { option ->
-                FilterChip(
-                    selected = state.fileLibraryLocation == option.first,
-                    onClick = { viewModel.selectFileLibraryLocation(option.first) },
-                    label = { Text(option.second) },
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column {
+                TabRow(
+                    selectedTabIndex = if (state.fileLibraryStatus == "AVAILABLE") 0 else 1,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ) {
+                    Tab(state.fileLibraryStatus == "AVAILABLE", { viewModel.selectFileLibraryStatus("AVAILABLE") },
+                        enabled = !state.fileWorkspace.writing,
+                        text = { Text("可用文件") })
+                    Tab(state.fileLibraryStatus == "DELETED", { viewModel.selectFileLibraryStatus("DELETED") },
+                        enabled = !state.fileWorkspace.writing,
+                        text = { Text("回收站") })
+                }
+                HaoChatSearchBar(
+                    value = state.fileLibraryQuery,
+                    onValueChange = viewModel::searchFileLibrary,
+                    placeholder = if (state.fileLibraryStatus == "DELETED") "筛选我的回收站" else "搜索可访问文件（至少 2 字）",
+                    enabled = !state.fileWorkspace.writing,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    trailing = if (state.fileLibrarySearching) ({
+                        CircularProgressIndicator(Modifier.padding(end = 8.dp).size(18.dp), strokeWidth = 2.dp)
+                    }) else null,
                 )
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            fileSortOptions().forEach { option ->
-                FilterChip(sort == option.first, { sort = option.first }, label = { Text(option.second) })
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fileLocationFilters().forEach { option ->
+                        FilterChip(
+                            selected = state.fileLibraryLocation == option.first,
+                            onClick = { viewModel.selectFileLibraryLocation(option.first) },
+                            label = { Text(option.second) },
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fileSortOptions().forEach { option ->
+                        FilterChip(sort == option.first, { sort = option.first }, label = { Text(option.second) })
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
         val visibleFiles = sortFiles(
@@ -287,6 +325,16 @@ private fun FileLibraryList(state: MainUiState, viewModel: MainViewModel, modifi
         val workspaceSummary = fileWorkspaceSummary(visibleFiles, state.fileLibraryLocation, sort)
         val guidance = fileSearchGuidance(state.fileLibraryQuery, visibleFiles, state.fileLibraryStatus,
             sourceHasFiles = state.fileLibrary.isNotEmpty(), location = state.fileLibraryLocation)
+        if (state.fileWorkspace.loading) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            return@Column
+        }
+        if (state.fileWorkspace.error != null || state.fileWorkspace.versionsError != null || state.fileWorkspace.writeBlocked) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                OutlinedButton(viewModel::loadFileLibrary, enabled = !state.fileWorkspace.writing) { Text("重新加载列表") }
+            }
+            return@Column
+        }
         if (guidance != null) {
             EmptyState(guidance.first, guidance.second, Modifier.weight(1f))
             return@Column
@@ -306,48 +354,52 @@ private fun FileLibraryList(state: MainUiState, viewModel: MainViewModel, modifi
                     else "仅显示当前账号有恢复权限的已删除文件",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
             }
-            items(visibleFiles, key = { it.id }) { file ->
-            Card(
-                Modifier.fillMaxWidth().then(if (state.fileLibraryStatus == "AVAILABLE")
-                    Modifier.clickable { viewModel.openLibraryFile(file.id) } else Modifier),
-                shape = RoundedCornerShape(HaoChatDimensions.cardRadius),
-            ) {
-                ListItem(
-                    headlineContent = { Text(file.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = {
-                        Column {
-                            Text("${formatBytes(file.sizeBytes)} · v${file.currentVersion}")
-                            Text(fileLocationLabel(file.locationCode), fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary)
-                        }
-                    },
-                    leadingContent = {
-                        Surface(shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
-                            Icon(fileMediaIcon(file.mediaType), null, Modifier.padding(10.dp),
-                                tint = MaterialTheme.colorScheme.primary)
-                        }
-                    },
-                    trailingContent = {
-                        if (state.fileLibraryStatus == "DELETED" && file.canRestore) {
-                            TextButton({ viewModel.restoreLibraryFile(file.id) }) { Text("恢复") }
-                        } else if (state.fileLibraryStatus == "AVAILABLE") {
-                            Icon(Icons.Default.ChevronRight, "查看文件详情")
-                        }
-                    },
-                )
+            items(visibleFiles, key = { it.id }) {
+                file ->
+                HaoChatCard(
+                    onClick = if (state.fileLibraryStatus == "AVAILABLE" && !state.fileWorkspace.writing && !state.fileWorkspace.writeBlocked) ({
+                        viewModel.openLibraryFile(file.id)
+                    }) else null,
+                ) {
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text(file.displayName, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                                Text("${formatBytes(file.sizeBytes)} · v${file.currentVersion}", fontSize = 12.sp)
+                                HaoChatStatusBadge(fileLocationLabel(file.locationCode), modifier = Modifier.padding(start = 6.dp))
+                            }
+                        },
+                        leadingContent = {
+                            Surface(shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer) {
+                                Icon(fileMediaIcon(file.mediaType), null, Modifier.padding(10.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                        },
+                        trailingContent = {
+                            if (state.fileLibraryStatus == "DELETED" && file.canRestore) {
+                                TextButton({ viewModel.restoreLibraryFile(file.id) }, enabled = state.fileWorkspace.canWrite) { Text("恢复") }
+                            } else if (state.fileLibraryStatus == "AVAILABLE") {
+                                Icon(Icons.Default.ChevronRight, "查看文件详情", tint = MaterialTheme.colorScheme.outline)
+                            }
+                        },
+                    )
+                }
             }
-        }
         }
     }
 }
 
 
 @Composable
-private fun FileLibraryDetail(
+internal fun FileLibraryDetail(
     file: SecureFile,
     versions: List<FileVersion>,
     versionsLoading: Boolean,
+    versionsError: String?,
+    enabled: Boolean,
+    onRetryVersions: () -> Unit,
     onPreview: () -> Unit,
     onDownload: () -> Unit,
     onRename: () -> Unit,
@@ -357,9 +409,12 @@ private fun FileLibraryDetail(
     onSend: () -> Unit,
     onUploadVersion: () -> Unit,
     onRestoreVersion: (FileVersion) -> Unit,
+    onOpenDocumentCenter: () -> Unit,
     modifier: Modifier,
+    onInternalPreview: (() -> Unit)? = null,
 ) {
     var versionFilter by remember(file.id) { mutableStateOf("ALL") }
+    var comparing by remember(file.id, versions, versionsLoading, versionsError, file.permissions) { mutableStateOf(false) }
     val visibleVersions = remember(versions, versionFilter) { filterFileVersions(versions, versionFilter) }
     val versionSummary = remember(versions) { fileVersionSummary(versions) }
     LazyColumn(
@@ -392,19 +447,43 @@ private fun FileLibraryDetail(
                 Text(file.permissions.sorted().joinToString(" · ") { filePermissionLabel(it) })
             }
         }
-        if (file.previewSupported && "PREVIEW" in file.permissions || "DOWNLOAD" in file.permissions) {
+        if (file.isNativeDocument()) {
+            HaoChatSectionHeader("在线文档", subtitle = "正文编辑和历史恢复请在文档中心操作")
+            Button(onOpenDocumentCenter, Modifier.fillMaxWidth(), enabled = enabled) { Text("打开文档中心") }
+            Text("进入后选择相应文档，按当前权限查看或编辑。此处仅展示版本元数据。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (file.canPreviewInternally() && onInternalPreview != null) {
+            Button(onInternalPreview, Modifier.fillMaxWidth(), enabled = enabled) {
+                Text("应用内预览")
+            }
+        }
+        if (file.canOpenExternalViewer() || "DOWNLOAD" in file.permissions) {
             HaoChatSectionHeader("主要操作", subtitle = "仅显示当前账号获准执行的动作")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (file.previewSupported && "PREVIEW" in file.permissions) {
-                    Button(onPreview, Modifier.weight(1f)) { Text("安全预览") }
+                if (file.canOpenExternalViewer()) {
+                    Button(onPreview, Modifier.weight(1f), enabled = enabled) { Text("外部预览") }
                 }
                 if ("DOWNLOAD" in file.permissions) {
-                    OutlinedButton(onDownload, Modifier.weight(1f)) { Text("另存为") }
+                    OutlinedButton(onDownload, Modifier.weight(1f), enabled = enabled) {
+                        Text(if (file.isNativeDocument()) "保存文档数据" else "另存为")
+                    }
                 }
             }
         }
-        if ("EDIT_CONTENT" in file.permissions && "CREATE_VERSION" in file.permissions) {
-            OutlinedButton(onUploadVersion, Modifier.fillMaxWidth()) {
+        if (!file.isNativeDocument() && "PREVIEW" in file.permissions) {
+            Text(if (file.canPreviewInternally() && onInternalPreview != null)
+                "应用内查看使用独立预览权限。外部打开和另存为需另行授权。"
+                else if (file.canOpenExternalViewer()) "外部预览会把获准副本交给所选应用，服务端仍检查外部打开策略。"
+                else "当前仅允许应用内预览，不能交给外部应用。此页未提供该格式的内置预览器。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (file.isNativeDocument() && "DOWNLOAD" in file.permissions) {
+            Text("保存的是 JSON 文档数据，不是 Office 或 PDF 文件。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (file.canUploadBinaryVersion()) {
+            OutlinedButton(onUploadVersion, Modifier.fillMaxWidth(), enabled = enabled) {
                 Icon(Icons.Default.UploadFile, null)
                 Spacer(Modifier.width(8.dp))
                 Text("上传新版本")
@@ -412,50 +491,59 @@ private fun FileLibraryDetail(
             Text("新版本须与当前文件扩展名一致，单个文件不超过 10 MB。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (setOf("RENAME", "MOVE", "COPY", "FORWARD", "DELETE").any(file.permissions::contains)) {
+        if (file.canCopyBinary() || setOf("RENAME", "MOVE", "FORWARD", "DELETE").any(file.permissions::contains)) {
             HaoChatSectionHeader("更多操作", subtitle = "变更与流转操作保留原有权限边界")
         }
         if ("RENAME" in file.permissions) {
-            OutlinedButton(onRename, Modifier.fillMaxWidth()) { Text("重命名") }
+            OutlinedButton(onRename, Modifier.fillMaxWidth(), enabled = enabled) { Text("重命名") }
         }
         if ("MOVE" in file.permissions) {
-            OutlinedButton(onMove, Modifier.fillMaxWidth()) { Text("移动位置") }
+            OutlinedButton(onMove, Modifier.fillMaxWidth(), enabled = enabled) { Text("移动位置") }
         }
-        if ("COPY" in file.permissions) {
-            OutlinedButton(onCopy, Modifier.fillMaxWidth()) { Text("创建副本") }
+        if (file.canCopyBinary()) {
+            OutlinedButton(onCopy, Modifier.fillMaxWidth(), enabled = enabled) { Text("创建副本") }
         }
         if ("FORWARD" in file.permissions) {
-            OutlinedButton(onSend, Modifier.fillMaxWidth()) {
+            OutlinedButton(onSend, Modifier.fillMaxWidth(), enabled = enabled) {
                 Icon(Icons.AutoMirrored.Filled.Send, null)
                 Spacer(Modifier.width(8.dp))
                 Text("发送到会话")
             }
         }
         if ("DELETE" in file.permissions) {
-            OutlinedButton(onDelete, Modifier.fillMaxWidth(),
+            OutlinedButton(onDelete, Modifier.fillMaxWidth(), enabled = enabled,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                 Text("移入回收站")
             }
         }
-        Text("预览和另存为均由服务端动作权限与短时票据控制。",
+        Text("外部预览和另存为均由服务端动作权限、策略与短时票据控制。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp))
         }
-        if ("VIEW_METADATA" in file.permissions || "VIEW" in file.permissions) {
+        if (file.canReadVersions()) {
             item {
                 HorizontalDivider(Modifier.padding(vertical = 20.dp))
                 HaoChatSectionHeader("版本历史", subtitle = "版本链不可变，恢复会创建一个新的最新版本")
                 Card(Modifier.fillMaxWidth().padding(top = 10.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.padding(14.dp)) {
-                        Text(versionSummary.currentVersion?.let { "当前 v$it" } ?: "当前版本待读取",
+                        Text("当前 v${file.currentVersion}",
                             fontWeight = FontWeight.SemiBold)
-                        Text("可见 ${versionSummary.visibleVersions} 个 · 直接上传 ${versionSummary.originalVersions} 个 · " +
+                        Text("可见 ${versionSummary.visibleVersions} 个 · ${if (file.isNativeDocument()) "直接保存" else "直接上传"} ${versionSummary.originalVersions} 个 · " +
                             "恢复生成 ${versionSummary.restoredVersions} 个",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp),
+                if (!versionsLoading && versionsError == null && versions.none { it.versionNo == file.currentVersion }) {
+                    Text("当前版本尚未包含在可见历史中，可刷新核对。", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (com.haochat.mobile.files.defaultVersionPair(file, versions) != null) {
+                    OutlinedButton({ comparing = true }, enabled = enabled && !versionsLoading && versionsError == null) {
+                        Text("比较版本信息")
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     fileVersionFilters().forEach { option ->
                         FilterChip(versionFilter == option.first, { versionFilter = option.first },
@@ -464,26 +552,29 @@ private fun FileLibraryDetail(
                 }
                 if (versionsLoading) {
                     CircularProgressIndicator(Modifier.padding(24.dp))
+                } else if (versionsError != null) {
+                    Text(versionsError, color = MaterialTheme.colorScheme.error)
+                    TextButton(onRetryVersions, enabled = enabled) { Text("重试版本历史") }
                 } else if (versions.isEmpty()) {
                     Text("暂无可见版本", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 18.dp))
                 }
             }
             items(visibleVersions, key = { it.versionNo }) { version ->
-                val current = version.versionNo == versions.maxOfOrNull { it.versionNo }
+                val current = version.versionNo == file.currentVersion
                 Card(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                     ListItem(
                         headlineContent = { Text("v${version.versionNo}${if (current) " · 当前" else ""}") },
                         supportingContent = {
                             Column {
-                                Text(fileVersionSourceLabel(version))
+                                Text(fileVersionSourceLabel(version, file.isNativeDocument()))
                                 Text(fileVersionDescription(version), fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         },
                         trailingContent = {
-                            if (!current && "CREATE_VERSION" in file.permissions) {
-                                TextButton({ onRestoreVersion(version) }) { Text("恢复") }
+                            if (!current && file.canRestoreVersion()) {
+                                TextButton({ onRestoreVersion(version) }, enabled = enabled) { Text("恢复") }
                             }
                         },
                     )
@@ -491,15 +582,18 @@ private fun FileLibraryDetail(
             }
         }
     }
+    if (comparing && file.canReadVersions() && !versionsLoading && versionsError == null) {
+        FileVersionComparisonDialog(file, versions) { comparing = false }
+    }
 }
 
 internal fun fileVersionDescription(version: FileVersion): String {
     val source = version.sourceVersion?.let { " · 恢复自 v$it" }.orEmpty()
-    return "${formatBytes(version.sizeBytes)} · ${formatFileTime(version.createdAt)}$source"
+    return "${formatBytes(version.sizeBytes)} · ${EventTime.SHORT.display(version.createdAt)}$source"
 }
 
-internal fun fileVersionSourceLabel(version: FileVersion): String =
-    version.sourceVersion?.let { "由 v$it 恢复生成" } ?: "直接上传版本"
+internal fun fileVersionSourceLabel(version: FileVersion, nativeDocument: Boolean = false): String =
+    version.sourceVersion?.let { "由 v$it 恢复生成" } ?: if (nativeDocument) "直接保存版本" else "直接上传版本"
 
 internal fun fileVersionSummary(versions: List<FileVersion>): FileVersionSummary = FileVersionSummary(
     currentVersion = versions.maxOfOrNull { it.versionNo },
@@ -533,10 +627,6 @@ internal fun filterFileVersions(versions: List<FileVersion>, filter: String): Li
         else -> true
     }
 }
-
-private fun formatFileTime(raw: String): String = runCatching {
-    DateTimeFormatter.ofPattern("M月d日 HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault()))
-}.getOrDefault(raw)
 
 internal fun fileLibrarySubtitle(files: List<FileLibraryItem>): String =
     if (files.isEmpty()) "受控预览与下载" else "${files.size} 个可用文件"
@@ -658,13 +748,16 @@ private fun FileConversationPicker(
     conversations: List<Conversation>,
     groups: List<GroupConversation>,
     onDismiss: () -> Unit,
-    onSend: (String, Boolean) -> Unit,
+    onSend: (ForwardRecipient) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var targetType by remember { mutableStateOf("ALL") }
-    var pendingTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var pendingTarget by remember { mutableStateOf<ForwardRecipient?>(null) }
     val targets = remember(conversations, groups, query, targetType) {
-        conversationTargets(conversations, groups, query, targetType)
+        (conversations.map { it.recipient() } + groups.map { it.recipient() }).filter {
+            (targetType == "ALL" || (targetType == "GROUP") == it.key.group) &&
+                (it.title.contains(query.trim(), true) || it.organization?.contains(query.trim(), true) == true)
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -676,19 +769,23 @@ private fun FileConversationPicker(
                 OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     placeholder = { Text("搜索会话") }, leadingIcon = { Icon(Icons.Default.Search, null) },
                     singleLine = true)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     conversationTargetFilters().forEach { option ->
                         FilterChip(targetType == option.first, { targetType = option.first },
                             label = { Text(option.second) })
                     }
                 }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(targets, key = { "${it.group}:${it.id}" }) { target ->
+                    items(targets, key = { it.key.slot }) { target ->
                         ListItem(
                             headlineContent = { Text(target.title) },
-                            supportingContent = { Text(if (target.group) "内部群 · ${target.memberCount ?: 0} 人" else "单聊") },
-                            leadingContent = { Icon(if (target.group) Icons.Default.Group else Icons.Default.Person, null) },
-                            modifier = Modifier.clickable { pendingTarget = target.id to target.group },
+                            supportingContent = {
+                                Text(target.destinationLabel(), color = if (target.external || !target.available)
+                                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            },
+                            leadingContent = { Icon(if (target.key.group) Icons.Default.Group else Icons.Default.Person, null) },
+                            modifier = Modifier.clickable(enabled = target.available) { pendingTarget = target },
                         )
                     }
                     if (targets.isEmpty()) item { Text("没有匹配的可见会话", Modifier.padding(16.dp)) }
@@ -699,13 +796,25 @@ private fun FileConversationPicker(
         dismissButton = { TextButton(onDismiss) { Text("取消") } },
     )
     pendingTarget?.let { target ->
-        val title = (conversations.firstOrNull { !target.second && it.id == target.first }?.title
-            ?: groups.firstOrNull { target.second && it.id == target.first }?.title).orEmpty()
+        val valid = target.available && target in targets
         AlertDialog(
             onDismissRequest = { pendingTarget = null },
             title = { Text("确认发送文件？") },
-            text = { Text("将“$fileName”发送到“$title”。服务端会重新校验成员资格与转发权限，并向会话成员授予受控访问。") },
-            confirmButton = { Button({ pendingTarget = null; onSend(target.first, target.second) }) { Text("确认发送") } },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("将「$fileName」发送到「${target.title}」")
+                    Text(target.destinationLabel(), fontWeight = FontWeight.SemiBold)
+                    if (target.external) Text("对方是外部联系人或访客，请确认允许对外发送此文件。",
+                        color = MaterialTheme.colorScheme.error)
+                    Text("服务端将核对成员资格和转发权限，并向会话成员授予受控访问。")
+                    if (!valid) Text("目标已变化，请重新选择", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                Button({ pendingTarget = null; onSend(target) }, enabled = valid) {
+                    Text(if (target.external) "确认对外发送" else "确认发送")
+                }
+            },
             dismissButton = { TextButton({ pendingTarget = null }) { Text("返回") } },
         )
     }
@@ -743,6 +852,8 @@ internal fun filePermissionLabel(permission: String): String = when (permission)
     "DOWNLOAD" -> "下载"
     "EDIT", "EDIT_CONTENT" -> "编辑内容"
     "CREATE_VERSION" -> "上传版本"
+    "VERSION_READ" -> "查看历史版本"
+    "VERSION_RESTORE" -> "恢复历史版本"
     "RENAME" -> "重命名"
     "MOVE" -> "移动"
     "COPY" -> "复制"

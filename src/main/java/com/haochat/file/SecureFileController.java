@@ -157,7 +157,14 @@ public class SecureFileController {
 
     @PutMapping("/policy")
     SecureFileService.FilePolicy updatePolicy(@RequestBody PolicyRequest body, HttpServletRequest request) {
-        return service.updatePolicy(principal(request), body.externalSharingEnabled(), body.watermarkEnabled(),
+        SecureFileService.FilePolicy current = service.policy(principal(request));
+        return service.updatePolicy(principal(request),
+                body.externalSharingEnabled() == null ? current.externalSharingEnabled() : body.externalSharingEnabled(),
+                body.watermarkEnabled() == null ? current.watermarkEnabled() : body.watermarkEnabled(),
+                body.retentionDays() == null ? current.retentionDays() : body.retentionDays(),
+                body.dynamicWatermarkEnabled() == null ? current.dynamicWatermarkEnabled() : body.dynamicWatermarkEnabled(),
+                body.externalOfficeEnabled() == null ? current.externalOfficeEnabled() : body.externalOfficeEnabled(),
+                body.externalOfficeAdapter() == null ? current.externalOfficeAdapter() : body.externalOfficeAdapter(),
                 requestId(request));
     }
 
@@ -197,5 +204,7 @@ public class SecureFileController {
     public record ConfirmationRequest(@NotBlank String confirmation) { }
     public record ProtectionRequest(Instant retentionUntil, boolean legalHold, boolean watermarkEnabled) { }
     public record PermissionRequest(@NotNull UUID userId, @NotNull @Size(min = 1) Set<Permission> permissions) { }
-    public record PolicyRequest(boolean externalSharingEnabled, boolean watermarkEnabled) { }
+    public record PolicyRequest(Boolean externalSharingEnabled, Boolean watermarkEnabled,
+            Integer retentionDays, Boolean dynamicWatermarkEnabled, Boolean externalOfficeEnabled,
+            String externalOfficeAdapter) { }
 }

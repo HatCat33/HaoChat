@@ -98,8 +98,26 @@ class ModuleBoundariesTest {
         Path root = Path.of("src", "main", "java", "com", "haochat");
         Map<String, List<String>> ownership = Map.of(
                 "identity", List.of("users", "tenants"),
-                "organization", List.of("departments", "department_memberships"),
+                "organization", List.of("departments", "department_memberships", "business_spaces",
+                        "business_space_regions", "business_space_members", "business_space_join_requests"),
+                "group", List.of("group_polls", "group_poll_options", "group_poll_votes", "group_check_ins",
+                        "group_check_in_records", "group_check_in_makeup_requests", "group_collection_tasks",
+                        "group_collection_fields", "group_collection_submissions"),
+                "rtc", List.of("rtc_tenant_policies", "rtc_calls", "rtc_call_participants", "rtc_call_commands",
+                        "rtc_call_events", "rtc_signaling_messages", "rtc_quality_samples", "rtc_meetings",
+                        "rtc_meeting_participants", "rtc_meeting_commands", "rtc_meeting_events",
+                        "rtc_meeting_media_sessions", "rtc_meeting_policies"),
+                "file", List.of("document_folders", "document_templates", "document_drafts",
+                        "document_favorites", "document_command_results", "document_batch_operations",
+                        "document_batch_results", "document_purge_confirmations",
+                        "document_external_share_authorizations"),
+                "notification", List.of("in_app_notifications", "user_notification_preferences"),
                 "collaboration", List.of("tenant_message_policies"),
+                "integration", List.of("open_platform_applications", "open_platform_credentials",
+                        "open_platform_access_tokens", "open_platform_webhook_subscriptions",
+                        "open_platform_webhook_deliveries", "open_platform_webhook_attempts",
+                        "open_platform_bot_identities", "open_platform_bot_installations",
+                        "open_platform_bot_requests", "open_platform_audit_events"),
                 "shared" + java.io.File.separator + "audit", List.of("audit_events"));
         try (var paths = Files.walk(root)) {
             List<String> violations = paths.filter(path -> path.toString().endsWith(".java"))

@@ -15,21 +15,35 @@ data class SyncState<T>(
 )
 
 class CursorSyncEngine<T>(initial: SyncState<T> = SyncState()) {
-    var state: SyncState<T> = initial
+    var state: SyncState<T> = initial.copy(items = orderedPage(initial.items))
         private set
 
     fun connectionChanged(connected: Boolean) {
         state = state.copy(connected = connected)
     }
 
-    /** Merges REST compensation or real-time deliveries without trusting arrival order. */
+    /** Only a server page proves that all visible records up to its end were fetched. */
     fun merge(incoming: Iterable<SequencedItem<T>>): SyncState<T> {
-        val merged = LinkedHashMap<Long, SequencedItem<T>>()
-        state.items.forEach { merged[it.sequence] = it }
-        incoming.forEach { if (it.sequence > 0) merged[it.sequence] = it }
-        val ordered = merged.values.sortedBy { it.sequence }
-        state = state.copy(cursor = maxOf(state.cursor, ordered.lastOrNull()?.sequence ?: 0), items = ordered)
+        val page = orderedPage(incoming)
+        if (page.isEmpty()) return state
+        state = state.copy(
+            items = mergeOrdered(state.items, page),
+            cursor = maxOf(state.cursor, page.last().sequence),
+        )
         return state
+    }
+
+    /** Send receipts and revisions can arrive before an earlier page. Never advance the read cursor. */
+    fun deliver(incoming: Iterable<SequencedItem<T>>): SyncState<T> {
+        val page = orderedPage(incoming)
+        if (page.isNotEmpty()) state = state.copy(items = mergeOrdered(state.items, page))
+        return state
+    }
+
+    fun remove(sequence: Long) {
+        val index = state.items.binarySearchBy(sequence) { it.sequence }
+        if (index < 0) return
+        state = state.copy(items = ArrayList(state.items).apply { removeAt(index) })
     }
 
     fun clear() {
@@ -50,9 +64,11 @@ suspend fun <T> CursorSyncEngine<T>.compensate(
     repeat(maximumPages) { pageIndex ->
         val previousCursor = state.cursor
         val page = fetch(previousCursor, pageSize)
-        merge(page)
+        if (page.isEmpty()) return CompensationResult(pageIndex + 1, caughtUp = true)
+        val fresh = page.filter { it.sequence > previousCursor }
+        if (fresh.isEmpty()) return CompensationResult(pageIndex + 1, caughtUp = false)
+        merge(fresh)
         if (page.size < pageSize) return CompensationResult(pageIndex + 1, caughtUp = true)
-        if (state.cursor <= previousCursor) return CompensationResult(pageIndex + 1, caughtUp = false)
     }
     return CompensationResult(maximumPages, caughtUp = false)
 }

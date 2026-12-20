@@ -20,6 +20,7 @@ import java.time.Instant;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -111,8 +112,8 @@ public class JdbcOrganizationService extends OrganizationService {
         if ((children != null && children > 0) || (members != null && members > 0)) {
             throw conflict("部门仍有子部门或成员，不能删除");
         }
-        jdbc.update("UPDATE departments SET status = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                departmentId);
+        jdbc.update("UPDATE departments SET status = 'ARCHIVED', updated_at = CURRENT_TIMESTAMP "
+                + "WHERE tenant_id = ? AND id = ?", actor.tenantId(), departmentId);
         audit(actor, "DEPARTMENT_ARCHIVED", "DEPARTMENT", departmentId, requestId);
     }
 
@@ -145,10 +146,13 @@ public class JdbcOrganizationService extends OrganizationService {
                 || authorizer.can(principal, "org.member.sensitive.read", departmentId);
         List<Member> members = jdbc.query("""
                 SELECT DISTINCT u.id, u.username, u.display_name, u.employee_no, u.phone, u.email, u.status,
-                       u.manager_user_id,
+                       u.manager_user_id, u.member_type, u.external_organization,
+                       COALESCE(cp.favorite, FALSE) favorite, COALESCE(cp.blocked, FALSE) blocked,
                        (SELECT dm.department_id FROM department_memberships dm
                         WHERE dm.user_id = u.id AND dm.tenant_id = u.tenant_id AND dm.is_primary LIMIT 1) primary_department_id
                 FROM identity_user_projection u LEFT JOIN department_memberships m ON m.user_id = u.id AND m.tenant_id = u.tenant_id
+                LEFT JOIN contact_preferences cp ON cp.tenant_id = u.tenant_id
+                    AND cp.owner_user_id = ? AND cp.contact_user_id = u.id
                 WHERE u.tenant_id = ? AND u.status = 'ACTIVE'
                   AND (?::uuid IS NULL OR m.department_id = ?)
                   AND (?::varchar IS NULL OR lower(u.display_name) LIKE ? OR lower(u.username) LIKE ?
@@ -159,10 +163,62 @@ public class JdbcOrganizationService extends OrganizationService {
                 """, (rs, row) -> new Member(rs.getObject("id", UUID.class), rs.getString("username"),
                         rs.getString("display_name"), rs.getString("employee_no"), rs.getString("phone"),
                         rs.getString("email"), rs.getString("status"), rs.getObject("manager_user_id", UUID.class),
-                        rs.getObject("primary_department_id", UUID.class)), principal.tenantId(), departmentId,
+                        rs.getObject("primary_department_id", UUID.class), MemberType.valueOf(rs.getString("member_type")),
+                        rs.getString("external_organization"), rs.getBoolean("favorite"), rs.getBoolean("blocked")),
+                principal.userId(), principal.tenantId(), departmentId,
                 departmentId, search, search, search, search, searchSensitive, search, search);
-        return members.stream().map(member -> canReadSensitive(principal, member) ? member
-                : member.withoutSensitiveFields()).toList();
+        return members.stream().map(member -> member.memberType() == MemberType.INTERNAL
+                ? (canReadSensitive(principal, member) ? member : member.withoutSensitiveFields())
+                : member.externalProjection()).toList();
+    }
+
+    @Transactional
+    public Member updateMemberClassification(AuthPrincipal actor, UUID userId, MemberType memberType,
+            String externalOrganization, String requestId) {
+        authorizer.requireTenantAdministrator(actor);
+        requireUser(actor.tenantId(), userId);
+        String organization = blankToNull(externalOrganization);
+        if (memberType == MemberType.INTERNAL && organization != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "内部成员不能设置外部组织");
+        }
+        identityAdministration.updateMemberClassification(actor.tenantId(), userId, memberType.name(), organization);
+        if (memberType == MemberType.INTERNAL) {
+            jdbc.update("""
+                    UPDATE contact_preferences SET blocked = FALSE, updated_at = CURRENT_TIMESTAMP
+                    WHERE tenant_id = ? AND blocked = TRUE
+                      AND (owner_user_id = ? OR contact_user_id = ?)
+                    """, actor.tenantId(), userId, userId);
+        }
+        audit(actor, "MEMBER_CLASSIFICATION_CHANGED", "USER", userId, requestId);
+        return member(actor, userId);
+    }
+
+    @Transactional
+    public Member updateContactPreference(AuthPrincipal actor, UUID userId, boolean favorite, boolean blocked,
+            String requestId) {
+        if (actor.userId().equals(userId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能对自己设置联系人偏好");
+        }
+        Member target = rawMember(actor, userId);
+        if (target.memberType() == MemberType.INTERNAL && blocked) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "企业内部关系由企业策略决定，不能个人拉黑");
+        }
+        if (target.memberType() == MemberType.INTERNAL && target.blocked()) {
+            jdbc.update("""
+                    UPDATE contact_preferences SET blocked = FALSE, updated_at = CURRENT_TIMESTAMP
+                    WHERE tenant_id = ? AND owner_user_id = ? AND contact_user_id = ?
+                    """, actor.tenantId(), actor.userId(), userId);
+        }
+        jdbc.update("""
+                INSERT INTO contact_preferences
+                    (tenant_id, owner_user_id, contact_user_id, favorite, blocked, updated_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT (tenant_id, owner_user_id, contact_user_id)
+                DO UPDATE SET favorite = EXCLUDED.favorite, blocked = EXCLUDED.blocked,
+                              updated_at = CURRENT_TIMESTAMP
+                """, actor.tenantId(), actor.userId(), userId, favorite, blocked);
+        audit(actor, blocked ? "EXTERNAL_CONTACT_BLOCKED" : "CONTACT_PREFERENCE_CHANGED", "USER", userId, requestId);
+        return member(actor, userId);
     }
 
     @Transactional
@@ -246,7 +302,7 @@ public class JdbcOrganizationService extends OrganizationService {
         } catch (DuplicateKeyException exception) {
             throw conflict("角色名称已存在");
         }
-        replaceRolePermissions(roleId, uniquePermissions);
+        replaceRolePermissions(actor.tenantId(), roleId, uniquePermissions);
         audit(actor, "ORGANIZATION_ROLE_CREATED", "ROLE", roleId, requestId);
         return new Role(roleId, name, description, List.copyOf(uniquePermissions));
     }
@@ -258,7 +314,7 @@ public class JdbcOrganizationService extends OrganizationService {
         requireRole(actor.tenantId(), roleId);
         LinkedHashSet<String> uniquePermissions = new LinkedHashSet<>(permissions);
         validatePermissions(uniquePermissions);
-        replaceRolePermissions(roleId, uniquePermissions);
+        replaceRolePermissions(actor.tenantId(), roleId, uniquePermissions);
         audit(actor, "ORGANIZATION_ROLE_PERMISSIONS_UPDATED", "ROLE", roleId, requestId);
         return roles(actor).stream().filter(role -> role.id().equals(roleId)).findFirst().orElseThrow();
     }
@@ -325,6 +381,300 @@ public class JdbcOrganizationService extends OrganizationService {
         return events;
     }
 
+    public List<BusinessSpace> businessSpaces(AuthPrincipal actor) {
+        return jdbc.query("""
+                SELECT s.id, s.name, s.description, s.visibility, s.visibility_department_id, s.join_rule, s.status,
+                       m.role member_role,
+                       CASE WHEN m.user_id IS NOT NULL THEN 'MEMBER'
+                            WHEN EXISTS (SELECT 1 FROM business_space_join_requests r
+                                 WHERE r.tenant_id = s.tenant_id AND r.space_id = s.id
+                                   AND r.requester_user_id = ? AND r.status = 'PENDING') THEN 'PENDING'
+                            ELSE 'NONE' END membership_status
+                FROM business_spaces s
+                LEFT JOIN business_space_members m ON m.tenant_id = s.tenant_id AND m.space_id = s.id
+                    AND m.user_id = ? AND m.status = 'ACTIVE'
+                WHERE s.tenant_id = ? AND (
+                    s.visibility = 'TENANT' OR m.user_id IS NOT NULL
+                    OR (s.visibility = 'DEPARTMENT' AND EXISTS (
+                        SELECT 1 FROM department_memberships dm WHERE dm.tenant_id = s.tenant_id
+                          AND dm.department_id = s.visibility_department_id AND dm.user_id = ?)))
+                ORDER BY s.status, s.name, s.id
+                """, (rs, row) -> businessSpace(actor, rs.getObject("id", UUID.class), rs.getString("name"),
+                        rs.getString("description"), rs.getString("visibility"),
+                        rs.getObject("visibility_department_id", UUID.class), rs.getString("join_rule"),
+                        rs.getString("status"), rs.getString("membership_status"), rs.getString("member_role")),
+                actor.userId(), actor.userId(), actor.tenantId(), actor.userId());
+    }
+
+    @Transactional
+    public BusinessSpace createBusinessSpace(AuthPrincipal actor, String name, String description, String visibility,
+            UUID visibilityDepartmentId, String joinRule, Collection<UUID> administratorUserIds, String requestId) {
+        authorizer.requireTenantAdministrator(actor);
+        if ("DEPARTMENT".equals(visibility)) requireDepartment(actor.tenantId(), visibilityDepartmentId);
+        else if (visibilityDepartmentId != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "该可见范围不能指定部门");
+        LinkedHashSet<UUID> administrators = new LinkedHashSet<>(administratorUserIds);
+        administrators.add(actor.userId());
+        administrators.forEach(id -> requireUser(actor.tenantId(), id));
+        UUID spaceId = UUID.randomUUID();
+        try {
+            jdbc.update("""
+                    INSERT INTO business_spaces
+                        (id, tenant_id, name, description, visibility, visibility_department_id, join_rule, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, spaceId, actor.tenantId(), name.trim(), blankToNull(description) == null ? "" : description.trim(),
+                    visibility, visibilityDepartmentId, joinRule, actor.userId());
+        } catch (DuplicateKeyException exception) { throw conflict("业务空间名称已存在"); }
+        administrators.forEach(id -> jdbc.update("""
+                INSERT INTO business_space_members (tenant_id, space_id, user_id, role, joined_by)
+                VALUES (?, ?, ?, 'ADMIN', ?)
+                """, actor.tenantId(), spaceId, id, actor.userId()));
+        audit(actor, "BUSINESS_SPACE_CREATED", "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace addBusinessSpaceRegion(AuthPrincipal actor, UUID spaceId, String name, int sortOrder,
+            String requestId) {
+        requireBusinessSpaceManager(actor, spaceId);
+        try {
+            jdbc.update("INSERT INTO business_space_regions (id, tenant_id, space_id, name, sort_order) "
+                    + "VALUES (?, ?, ?, ?, ?)", UUID.randomUUID(), actor.tenantId(), spaceId, name.trim(), sortOrder);
+        } catch (DuplicateKeyException exception) { throw conflict("空间内区域名称已存在"); }
+        audit(actor, "BUSINESS_SPACE_REGION_CREATED", "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace updateBusinessSpace(AuthPrincipal actor, UUID spaceId, String name, String description,
+            String visibility, UUID visibilityDepartmentId, String joinRule, String status,
+            Collection<UUID> administratorUserIds, String requestId) {
+        authorizer.requireTenantAdministrator(actor);
+        requireBusinessSpace(actor.tenantId(), spaceId);
+        if ("DEPARTMENT".equals(visibility)) requireDepartment(actor.tenantId(), visibilityDepartmentId);
+        else if (visibilityDepartmentId != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "该可见范围不能指定部门");
+        LinkedHashSet<UUID> administrators = new LinkedHashSet<>(administratorUserIds);
+        administrators.add(actor.userId());
+        administrators.forEach(id -> requireUser(actor.tenantId(), id));
+        try {
+            jdbc.update("""
+                    UPDATE business_spaces SET name = ?, description = ?, visibility = ?,
+                        visibility_department_id = ?, join_rule = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND tenant_id = ?
+                    """, name.trim(), blankToNull(description) == null ? "" : description.trim(), visibility,
+                    visibilityDepartmentId, joinRule, status, spaceId, actor.tenantId());
+        } catch (DuplicateKeyException exception) { throw conflict("业务空间名称已存在"); }
+        jdbc.update("""
+                UPDATE business_space_members SET role = 'MEMBER', updated_at = CURRENT_TIMESTAMP
+                WHERE tenant_id = ? AND space_id = ? AND role = 'ADMIN'
+                  AND NOT (user_id = ANY (?::uuid[]))
+                """, actor.tenantId(), spaceId, uuidArray(administrators));
+        administrators.forEach(id -> jdbc.update("""
+                INSERT INTO business_space_members (tenant_id, space_id, user_id, role, status, joined_by)
+                VALUES (?, ?, ?, 'ADMIN', 'ACTIVE', ?)
+                ON CONFLICT (tenant_id, space_id, user_id) DO UPDATE SET role = 'ADMIN', status = 'ACTIVE',
+                    left_at = NULL, joined_by = EXCLUDED.joined_by, updated_at = CURRENT_TIMESTAMP
+                """, actor.tenantId(), spaceId, id, actor.userId()));
+        audit(actor, "BUSINESS_SPACE_UPDATED", "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace applyToBusinessSpace(AuthPrincipal actor, UUID spaceId, String reason, String requestId) {
+        BusinessSpace space = findVisibleBusinessSpace(actor, spaceId);
+        if (!"ACTIVE".equals(space.status())) throw conflict("业务空间已停用");
+        if ("MEMBER".equals(space.membershipStatus())) return space;
+        if ("INVITE_ONLY".equals(space.joinRule())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "该业务空间仅允许邀请加入");
+        }
+        if ("OPEN".equals(space.joinRule())) {
+            jdbc.update("""
+                    INSERT INTO business_space_members (tenant_id, space_id, user_id, role, status, joined_by)
+                    VALUES (?, ?, ?, 'MEMBER', 'ACTIVE', ?)
+                    ON CONFLICT (tenant_id, space_id, user_id) DO UPDATE SET status = 'ACTIVE', left_at = NULL,
+                        joined_by = EXCLUDED.joined_by, updated_at = CURRENT_TIMESTAMP
+                    """, actor.tenantId(), spaceId, actor.userId(), actor.userId());
+            audit(actor, "BUSINESS_SPACE_JOINED", "BUSINESS_SPACE", spaceId, requestId);
+        } else {
+            jdbc.update("""
+                    INSERT INTO business_space_join_requests
+                        (id, tenant_id, space_id, requester_user_id, reason)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (tenant_id, space_id, requester_user_id)
+                        WHERE status = 'PENDING'
+                    DO NOTHING
+                    """, UUID.randomUUID(), actor.tenantId(), spaceId, actor.userId(), blankToNull(reason));
+            audit(actor, "BUSINESS_SPACE_JOIN_REQUESTED", "BUSINESS_SPACE", spaceId, requestId);
+        }
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace decideBusinessSpaceRequest(AuthPrincipal actor, UUID spaceId, UUID requestIdValue,
+            boolean approve, String requestId) {
+        requireBusinessSpaceManager(actor, spaceId);
+        List<UUID> requesters = jdbc.queryForList("""
+                SELECT requester_user_id FROM business_space_join_requests
+                WHERE id = ? AND tenant_id = ? AND space_id = ? AND status = 'PENDING' FOR UPDATE
+                """, UUID.class, requestIdValue, actor.tenantId(), spaceId);
+        if (requesters.isEmpty()) throw notFound("待处理加入申请不存在");
+        UUID requester = requesters.getFirst();
+        if (approve) jdbc.update("""
+                INSERT INTO business_space_members (tenant_id, space_id, user_id, role, status, joined_by)
+                VALUES (?, ?, ?, 'MEMBER', 'ACTIVE', ?) ON CONFLICT (tenant_id, space_id, user_id) DO UPDATE
+                SET status = 'ACTIVE', left_at = NULL, joined_by = EXCLUDED.joined_by,
+                    updated_at = CURRENT_TIMESTAMP
+                """, actor.tenantId(), spaceId, requester, actor.userId());
+        jdbc.update("""
+                UPDATE business_space_join_requests SET status = ?, handled_by = ?, handled_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ? AND space_id = ?
+                """, approve ? "APPROVED" : "REJECTED", actor.userId(), requestIdValue, actor.tenantId(), spaceId);
+        audit(actor, approve ? "BUSINESS_SPACE_JOIN_APPROVED" : "BUSINESS_SPACE_JOIN_REJECTED",
+                "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace cancelBusinessSpaceRequest(AuthPrincipal actor, UUID spaceId, String requestId) {
+        BusinessSpace space = findVisibleBusinessSpace(actor, spaceId);
+        int updated = jdbc.update("""
+                UPDATE business_space_join_requests SET status = 'CANCELLED', handled_by = ?,
+                    handled_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE tenant_id = ? AND space_id = ? AND requester_user_id = ? AND status = 'PENDING'
+                """, actor.userId(), actor.tenantId(), spaceId, actor.userId());
+        if (updated == 0 && !"PENDING".equals(space.membershipStatus())) return space;
+        audit(actor, "BUSINESS_SPACE_JOIN_CANCELLED", "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace inviteBusinessSpaceMembers(AuthPrincipal actor, UUID spaceId, Collection<UUID> userIds,
+            String requestId) {
+        requireBusinessSpaceManager(actor, spaceId);
+        requireActiveBusinessSpace(actor.tenantId(), spaceId);
+        LinkedHashSet<UUID> uniqueUserIds = new LinkedHashSet<>(userIds);
+        uniqueUserIds.forEach(id -> requireUser(actor.tenantId(), id));
+        uniqueUserIds.forEach(id -> jdbc.update("""
+                INSERT INTO business_space_members (tenant_id, space_id, user_id, role, status, joined_by)
+                VALUES (?, ?, ?, 'MEMBER', 'ACTIVE', ?)
+                ON CONFLICT (tenant_id, space_id, user_id) DO UPDATE SET status = 'ACTIVE', left_at = NULL,
+                    joined_by = EXCLUDED.joined_by, updated_at = CURRENT_TIMESTAMP
+                """, actor.tenantId(), spaceId, id, actor.userId()));
+        jdbc.update("""
+                UPDATE business_space_join_requests SET status = 'APPROVED', handled_by = ?,
+                    handled_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE tenant_id = ? AND space_id = ? AND requester_user_id = ANY (?::uuid[]) AND status = 'PENDING'
+                """, actor.userId(), actor.tenantId(), spaceId, uuidArray(uniqueUserIds));
+        audit(actor, "BUSINESS_SPACE_MEMBERS_INVITED", "BUSINESS_SPACE", spaceId, requestId);
+        return findVisibleBusinessSpace(actor, spaceId);
+    }
+
+    @Transactional
+    public BusinessSpace leaveBusinessSpace(AuthPrincipal actor, UUID spaceId, String requestId) {
+        BusinessSpace space = findVisibleBusinessSpace(actor, spaceId);
+        if (!"MEMBER".equals(space.membershipStatus())) return space;
+        if ("ADMIN".equals(space.memberRole())) {
+            Integer administrators = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM business_space_members
+                    WHERE tenant_id = ? AND space_id = ? AND role = 'ADMIN' AND status = 'ACTIVE'
+                    """, Integer.class, actor.tenantId(), spaceId);
+            if (administrators != null && administrators <= 1) throw conflict("业务空间至少保留一名管理员");
+        }
+        jdbc.update("""
+                UPDATE business_space_members SET status = 'LEFT', left_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ? AND space_id = ? AND user_id = ?
+                """, actor.tenantId(), spaceId, actor.userId());
+        audit(actor, "BUSINESS_SPACE_LEFT", "BUSINESS_SPACE", spaceId, requestId);
+        return businessSpaceById(actor, spaceId);
+    }
+
+    @Override
+    public List<UUID> businessSpaceMemberUserIds(AuthPrincipal actor, UUID spaceId) {
+        BusinessSpace space = businessSpaceById(actor, spaceId);
+        if (!"ACTIVE".equals(space.status())) throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                "业务空间不存在或不可用");
+        return jdbc.queryForList("SELECT user_id FROM business_space_members WHERE tenant_id=? AND space_id=? "
+                + "AND status='ACTIVE' ORDER BY joined_at,user_id", UUID.class, actor.tenantId(), spaceId);
+    }
+
+    private BusinessSpace findVisibleBusinessSpace(AuthPrincipal actor, UUID spaceId) {
+        return businessSpaces(actor).stream().filter(space -> space.id().equals(spaceId)).findFirst()
+                .orElseThrow(() -> notFound("租户内可见业务空间不存在"));
+    }
+
+    private BusinessSpace businessSpace(AuthPrincipal actor, UUID id, String name, String description,
+            String visibility, UUID visibilityDepartmentId, String joinRule, String status,
+            String membershipStatus, String memberRole) {
+        List<BusinessSpaceRegion> regions = jdbc.query("""
+                SELECT id, name, sort_order FROM business_space_regions
+                WHERE tenant_id = ? AND space_id = ? ORDER BY sort_order, name, id
+                """, (rs, row) -> new BusinessSpaceRegion(rs.getObject("id", UUID.class), rs.getString("name"),
+                        rs.getInt("sort_order")), actor.tenantId(), id);
+        boolean manager = actor.isTenantAdmin() || "ADMIN".equals(memberRole);
+        List<BusinessSpaceJoinRequest> requests = manager ? jdbc.query("""
+                SELECT r.id, r.requester_user_id, u.display_name, r.status, r.reason, r.created_at
+                FROM business_space_join_requests r JOIN identity_user_projection u
+                  ON u.tenant_id = r.tenant_id AND u.id = r.requester_user_id
+                WHERE r.tenant_id = ? AND r.space_id = ? AND r.status = 'PENDING'
+                ORDER BY r.created_at, r.id
+                """, (rs, row) -> new BusinessSpaceJoinRequest(rs.getObject("id", UUID.class),
+                        rs.getObject("requester_user_id", UUID.class), rs.getString("display_name"),
+                        rs.getString("status"), rs.getString("reason"), rs.getTimestamp("created_at").toInstant()),
+                actor.tenantId(), id) : List.of();
+        return new BusinessSpace(id, name, description, visibility, visibilityDepartmentId, joinRule, status,
+                membershipStatus, memberRole, regions, requests);
+    }
+
+    private void requireBusinessSpaceManager(AuthPrincipal actor, UUID spaceId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM business_spaces s LEFT JOIN business_space_members m
+                  ON m.tenant_id = s.tenant_id AND m.space_id = s.id AND m.user_id = ? AND m.role = 'ADMIN'
+                    AND m.status = 'ACTIVE'
+                WHERE s.id = ? AND s.tenant_id = ? AND (? OR m.user_id IS NOT NULL)
+                """, Integer.class, actor.userId(), spaceId, actor.tenantId(), actor.isTenantAdmin());
+        if (count == null || count == 0) throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "需要业务空间管理员权限");
+    }
+
+    private BusinessSpace businessSpaceById(AuthPrincipal actor, UUID spaceId) {
+        return jdbc.query("""
+                SELECT s.id, s.name, s.description, s.visibility, s.visibility_department_id, s.join_rule, s.status,
+                       m.role member_role,
+                       CASE WHEN m.user_id IS NOT NULL THEN 'MEMBER'
+                            WHEN EXISTS (SELECT 1 FROM business_space_join_requests r
+                                 WHERE r.tenant_id = s.tenant_id AND r.space_id = s.id
+                                   AND r.requester_user_id = ? AND r.status = 'PENDING') THEN 'PENDING'
+                            ELSE 'NONE' END membership_status
+                FROM business_spaces s LEFT JOIN business_space_members m
+                  ON m.tenant_id = s.tenant_id AND m.space_id = s.id AND m.user_id = ? AND m.status = 'ACTIVE'
+                WHERE s.tenant_id = ? AND s.id = ?
+                """, (rs, row) -> businessSpace(actor, rs.getObject("id", UUID.class), rs.getString("name"),
+                        rs.getString("description"), rs.getString("visibility"),
+                        rs.getObject("visibility_department_id", UUID.class), rs.getString("join_rule"),
+                        rs.getString("status"), rs.getString("membership_status"), rs.getString("member_role")),
+                actor.userId(), actor.userId(), actor.tenantId(), spaceId).stream().findFirst()
+                .orElseThrow(() -> notFound("租户内业务空间不存在"));
+    }
+
+    private void requireBusinessSpace(UUID tenantId, UUID spaceId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM business_spaces WHERE tenant_id = ? AND id = ?",
+                Integer.class, tenantId, spaceId);
+        if (count == null || count == 0) throw notFound("租户内业务空间不存在");
+    }
+
+    private void requireActiveBusinessSpace(UUID tenantId, UUID spaceId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM business_spaces WHERE tenant_id = ? AND id = ? AND status = 'ACTIVE'
+                """, Integer.class, tenantId, spaceId);
+        if (count == null || count == 0) throw conflict("业务空间已停用");
+    }
+
+    private java.sql.Array uuidArray(Collection<UUID> values) {
+        return jdbc.execute((ConnectionCallback<java.sql.Array>) connection ->
+                connection.createArrayOf("uuid", values.toArray(UUID[]::new)));
+    }
+
     private boolean canReadSensitive(AuthPrincipal principal, Member member) {
         return principal.isTenantAdmin()
                 || authorizer.can(principal, "org.member.sensitive.read", member.primaryDepartmentId(), member.id())
@@ -335,24 +685,50 @@ public class JdbcOrganizationService extends OrganizationService {
     private Member member(AuthPrincipal principal, UUID userId) {
         List<Member> members = jdbc.query("""
                 SELECT u.id, u.username, u.display_name, u.employee_no, u.phone, u.email, u.status,
-                       u.manager_user_id,
+                       u.manager_user_id, u.member_type, u.external_organization,
+                       COALESCE(cp.favorite, FALSE) favorite, COALESCE(cp.blocked, FALSE) blocked,
                        (SELECT dm.department_id FROM department_memberships dm
                         WHERE dm.user_id = u.id AND dm.tenant_id = u.tenant_id AND dm.is_primary LIMIT 1)
                             primary_department_id
-                FROM identity_user_projection u WHERE u.id = ? AND u.tenant_id = ? AND u.status = 'ACTIVE'
+                FROM identity_user_projection u
+                LEFT JOIN contact_preferences cp ON cp.tenant_id = u.tenant_id
+                    AND cp.owner_user_id = ? AND cp.contact_user_id = u.id
+                WHERE u.id = ? AND u.tenant_id = ? AND u.status = 'ACTIVE'
                 """, (rs, row) -> new Member(rs.getObject("id", UUID.class), rs.getString("username"),
                         rs.getString("display_name"), rs.getString("employee_no"), rs.getString("phone"),
                         rs.getString("email"), rs.getString("status"), rs.getObject("manager_user_id", UUID.class),
-                        rs.getObject("primary_department_id", UUID.class)), userId, principal.tenantId());
+                        rs.getObject("primary_department_id", UUID.class), MemberType.valueOf(rs.getString("member_type")),
+                        rs.getString("external_organization"), rs.getBoolean("favorite"), rs.getBoolean("blocked")),
+                principal.userId(), userId, principal.tenantId());
         if (members.isEmpty()) {
             throw notFound("租户内成员不存在");
         }
         Member member = members.getFirst();
+        if (member.memberType() != MemberType.INTERNAL) return member.externalProjection();
         return canReadSensitive(principal, member) ? member : member.withoutSensitiveFields();
     }
 
-    private void replaceRolePermissions(UUID roleId, Collection<String> permissions) {
-        jdbc.update("DELETE FROM organization_role_permissions WHERE role_id = ?", roleId);
+    private Member rawMember(AuthPrincipal principal, UUID userId) {
+        return jdbc.query("""
+                SELECT u.id, u.username, u.display_name, u.employee_no, u.phone, u.email, u.status,
+                       u.manager_user_id, u.member_type, u.external_organization,
+                       NULL::uuid primary_department_id, COALESCE(cp.favorite, FALSE) favorite,
+                       COALESCE(cp.blocked, FALSE) blocked
+                FROM identity_user_projection u
+                LEFT JOIN contact_preferences cp ON cp.tenant_id = u.tenant_id
+                    AND cp.owner_user_id = ? AND cp.contact_user_id = u.id
+                WHERE u.id = ? AND u.tenant_id = ? AND u.status = 'ACTIVE'
+                """, (rs, row) -> new Member(rs.getObject("id", UUID.class), rs.getString("username"),
+                        rs.getString("display_name"), rs.getString("employee_no"), rs.getString("phone"),
+                        rs.getString("email"), rs.getString("status"), rs.getObject("manager_user_id", UUID.class),
+                        null, MemberType.valueOf(rs.getString("member_type")), rs.getString("external_organization"),
+                        rs.getBoolean("favorite"), rs.getBoolean("blocked")), principal.userId(), userId,
+                principal.tenantId()).stream().findFirst().orElseThrow(() -> notFound("租户内成员不存在"));
+    }
+
+    private void replaceRolePermissions(UUID tenantId, UUID roleId, Collection<String> permissions) {
+        jdbc.update("DELETE FROM organization_role_permissions WHERE role_id IN "
+                + "(SELECT id FROM organization_roles WHERE id = ? AND tenant_id = ?)", roleId, tenantId);
         permissions.forEach(permission -> jdbc.update("INSERT INTO organization_role_permissions "
                 + "(role_id, permission_code) VALUES (?, ?)", roleId, permission));
     }

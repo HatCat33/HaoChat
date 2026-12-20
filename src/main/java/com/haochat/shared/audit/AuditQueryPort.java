@@ -8,6 +8,8 @@ import java.util.UUID;
 public interface AuditQueryPort {
     List<AuditRecord> organizationEvents(UUID tenantId, int limit);
 
+    List<AuditRecord> documentEvents(UUID tenantId, int limit);
+
     List<AuditRecord> search(UUID tenantId, String eventType, int limit);
 
     List<RiskCandidate> recentRiskCandidates();

@@ -73,6 +73,10 @@ public abstract class SecureFileService {
     public abstract FilePolicy updatePolicy(AuthPrincipal actor, boolean externalSharingEnabled, boolean watermarkEnabled,
                 String requestId);
 
+    public abstract FilePolicy updatePolicy(AuthPrincipal actor, boolean externalSharingEnabled, boolean watermarkEnabled,
+                int retentionDays, boolean dynamicWatermarkEnabled, boolean externalOfficeEnabled,
+                String externalOfficeAdapter, String requestId);
+
     public abstract void grantFromConversation(AuthPrincipal actor, UUID fileId, String sourceType, UUID sourceId,
                 Collection<UUID> requestedUserIds, String requestId);
 
@@ -99,5 +103,7 @@ public abstract class SecureFileService {
     public record FileLibraryItem(UUID id, String displayName, String mediaType, long sizeBytes, String status,
                 int currentVersion, String locationCode, Instant deletedAt, Instant createdAt, boolean canRestore) { }
 
-    public record FilePolicy(boolean externalSharingEnabled, boolean watermarkEnabled, Instant updatedAt) { }
+    public record FilePolicy(boolean externalSharingEnabled, boolean watermarkEnabled, int retentionDays,
+                boolean dynamicWatermarkEnabled, boolean externalOfficeEnabled, String externalOfficeAdapter,
+                Instant updatedAt) { }
 }

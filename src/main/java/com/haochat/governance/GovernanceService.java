@@ -61,13 +61,23 @@ public abstract class GovernanceService {
     public abstract RiskAlert handleAlert(AuthPrincipal actor, UUID alertId, String status, String resolution,
                 String confirmation, String requestId);
 
+    public RiskAlert handleAlert(AuthPrincipal actor, UUID alertId, String status, String resolution,
+                String confirmation, String idempotencyKey, String requestId) {
+        return handleAlert(actor, alertId, status, resolution, confirmation, requestId);
+    }
+
     public abstract List<AuditRecord> auditSearch(AuthPrincipal actor, UUID tenantId, String eventType, int limit);
+
+    public abstract void auditIntegrationConfigurationAccess(AuthPrincipal actor, String requestId);
+
+    public abstract void auditMobileSummaryAccess(AuthPrincipal actor, String domain, int page, int size,
+                String requestId);
 
     public record Dashboard(String domain, long tenantCount, long activeUsers, long messages, long files,
                 long approvals, long clockRecords, long openAlerts, Instant generatedAt) { }
 
     public record Access(boolean enterpriseAdmin, boolean platformOperator, boolean operations,
-                boolean securityAuditor) { }
+                boolean securityAuditor, boolean trustedDevice) { }
 
     public record TenantSummary(UUID id, String code, String name, String status, int userCount, Instant createdAt) { }
 

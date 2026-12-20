@@ -8,15 +8,44 @@
     <style>
         .grid { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(440px, 1.4fr); gap: 18px; }
         #message { white-space: pre-wrap; }
+        .page-state { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+        .page-state button { flex:0 0 auto; }
         @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+        #memberEditor {width:min(420px,90vw);border:1px solid #b7c8dd;border-radius:14px;padding:24px;color:inherit}
+        #memberEditor::backdrop {background:rgba(12,28,56,.42)}
+        #memberChange {display:grid;gap:12px}
+        #memberEditor label:not([hidden]),#directoryFilter label {display:grid;gap:5px}
+        #memberEditor label[hidden] {display:none}
+        #directoryFilter {align-items:end;flex-wrap:wrap}
     </style>
 </head>
 <body>
 <header><div><h1>企业组织管理</h1><p id="identity">正在验证当前账号和组织权限…</p></div><nav><a href="/chat">返回聊天</a><a href="/admin/enterprise">企业管理</a><a href="/attendance">考勤工作台</a></nav></header>
 <main>
     <div id="noSession" class="notice hidden">当前浏览器没有 HaoChat 登录会话，请先在聊天页登录。 <a href="/chat">去登录</a></div>
+    <div id="pageState" class="notice page-state"><span id="pageStateText">正在加载企业管理数据…</span><button id="retryLoad" class="secondary hidden" type="button">重试</button></div>
     <div id="message" class="notice error hidden"></div>
     <section id="content" class="grid hidden">
+        <div id="identitySecurity" class="card" style="grid-column:1/-1">
+            <h2>身份、登录与企业邀请</h2>
+            <div class="grid">
+                <div><h3>允许的登录方式</h3><div class="form">
+                    <label class="checkbox"><input id="passwordEnabled" type="checkbox">账号密码</label>
+                    <label class="checkbox"><input id="emailCodeEnabled" type="checkbox">邮箱验证码</label>
+                    <label class="checkbox"><input id="phoneCodeEnabled" type="checkbox">手机验证码</label>
+                    <label class="checkbox"><input id="invitationRegistrationEnabled" type="checkbox">允许企业邀请注册</label>
+                    <label class="checkbox"><input id="openRegistrationEnabled" type="checkbox">允许公开自助注册（首期仅保留策略）</label>
+                    <button id="saveLoginPolicy" class="primary">保存登录策略</button>
+                </div><p class="muted">验证码通过可替换 Webhook 投递；未配置邮件或短信服务时不会伪装为发送成功。</p></div>
+                <div><h3>创建受控邀请</h3><div class="form">
+                    <div class="inline"><label>预设账号<input id="inviteUsername" maxlength="120"></label><label>姓名<input id="inviteDisplayName" maxlength="120"></label></div>
+                    <div class="inline"><label>邮箱<input id="inviteEmail" type="email" maxlength="200"></label><label>手机号<input id="invitePhone" maxlength="40"></label></div>
+                    <div class="inline"><label>有效小时<input id="inviteHours" type="number" value="168" min="1" max="720"></label><label>可使用次数<input id="inviteUses" type="number" value="1" min="1" max="1000"></label></div>
+                    <button id="createInvitation" class="primary">生成邀请口令</button>
+                </div></div>
+            </div>
+            <div id="invitationResult" class="notice hidden"></div><div id="invitations" class="list"></div>
+        </div>
         <div class="card">
             <h2>组织架构</h2>
             <div id="departmentAdmin" class="toolbar"><input id="departmentName" placeholder="新部门名称"><button id="addDepartment" class="primary">新增顶级部门</button></div>
@@ -27,24 +56,55 @@
         </div>
         <div class="card">
             <h2>成员目录</h2>
-            <div class="toolbar"><input id="keyword" placeholder="姓名、账号、工号、手机号或邮箱"><button id="search">搜索</button><button id="clear" class="secondary">清空</button></div>
-            <table><thead><tr><th>成员</th><th>工号</th><th>手机号</th><th>邮箱</th></tr></thead><tbody id="members"></tbody></table>
-            <p class="muted">手机号和邮箱按服务端权限返回；无权查看时页面不会获得这些字段。</p>
+            <form id="directoryFilter" class="toolbar">
+                <label>部门<select id="directoryDepartment"><option value="">全部可见部门</option></select></label>
+                <label>成员身份<select id="directoryKind"><option value="">全部身份</option><option value="INTERNAL">内部成员</option><option value="EXTERNAL">外部协作者</option><option value="VISITOR">访客</option></select></label>
+                <label>关键词<input id="keyword" maxlength="80" placeholder="姓名、账号或工号"></label>
+                <button type="submit" id="search">搜索</button>
+                <button type="button" id="clear" class="secondary">清空</button>
+            </form>
+            <p id="directoryStatus" class="muted" role="status"></p>
+            <table><thead><tr><th>成员</th><th>身份</th><th>工号</th><th>手机号</th><th>邮箱</th><th>管理</th></tr></thead><tbody id="members"></tbody></table>
+            <p class="muted">外部协作者和访客的工号、部门、直属上级、手机号及邮箱不会通过普通目录下发；身份变更由服务端校验企业管理员权限并写入审计。</p>
+            <h2>业务空间</h2>
+            <div id="spaceAdmin" class="group-section">
+                <label>名称<input id="spaceName" maxlength="120" placeholder="例如：华东业务空间"></label>
+                <label>说明<input id="spaceDescription" maxlength="500"></label>
+                <label>可见范围<select id="spaceVisibility"><option value="TENANT">企业全员</option><option value="DEPARTMENT">指定部门</option><option value="MEMBERS_ONLY">仅空间成员</option></select></label>
+                <label>指定部门<select id="spaceDepartment"><option value="">不指定</option></select></label>
+                <label>加入规则<select id="spaceJoinRule"><option value="OPEN">开放加入</option><option value="APPROVAL">审批加入</option><option value="INVITE_ONLY">仅邀请</option></select></label>
+                <button id="createSpace" class="primary">创建业务空间</button>
+            </div>
+            <div id="businessSpaces"></div>
+            <p class="muted">创建后可在下方新增区域、停用空间或恢复空间；成员加入、退出和审批主要在 Android 客户端完成。</p>
         </div>
     </section>
 </main>
+<dialog id="memberEditor" aria-labelledby="memberHeading">
+    <form id="memberChange">
+        <h2 id="memberHeading">设置成员身份</h2>
+        <p id="memberIdentity"></p>
+        <label>新身份<select id="memberKind" required>
+            <option value="INTERNAL">内部成员</option><option value="EXTERNAL">外部协作者</option><option value="VISITOR">访客</option>
+        </select></label>
+        <label id="memberOrgLabel">外部组织（可选）<input id="memberOrg" maxlength="200"></label>
+        <p class="muted">身份影响通讯录可见字段与协作边界，变更将写入审计。</p>
+        <div class="toolbar"><button id="memberApply" type="submit" class="primary">核对变更</button>
+        <button id="memberCancel" type="button" class="secondary">取消</button></div>
+    </form>
+</dialog>
+<script src="/assets/admin-session.js"></script>
+<script src="/assets/organization-directory.js"></script>
 <script>
-    const state = { token: "", me: null };
+    const state = { token: "", me: null, administrator: false };
     const message = document.querySelector("#message");
+    const pageState = document.querySelector("#pageState"), pageStateText = document.querySelector("#pageStateText"), retryLoad = document.querySelector("#retryLoad");
     function session() { try { return JSON.parse(sessionStorage.getItem("haochatSession") || "null"); } catch { return null; } }
-    function headers() { return {"Authorization": `Bearer ${state.token}`, "Content-Type": "application/json"}; }
-    async function api(path, options = {}) {
-        const response = await fetch(path, {...options, headers: {...headers(), ...(options.headers || {})}});
-        if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || `请求失败 ${response.status}`); }
-        return response.status === 204 ? null : response.json();
-    }
+    const api = bindAdminPage(state, session);
     function showError(error) { message.textContent = error.message; message.classList.remove("hidden"); }
     function clearError() { message.classList.add("hidden"); }
+    function setPageState(textValue, failed = false) { pageStateText.textContent = textValue; pageState.classList.remove("hidden"); retryLoad.classList.toggle("hidden", !failed); }
+    function clearPageState() { pageState.classList.add("hidden"); retryLoad.classList.add("hidden"); }
     function text(tag, value, className = "") { const node = document.createElement(tag); node.textContent = value; if (className) node.className = className; return node; }
     function empty(container, label) { container.replaceChildren(text("p", label, "muted")); }
     function renderSimpleRows(container, items, emptyLabel, detail) {
@@ -57,25 +117,76 @@
         }
         if (!items.length) empty(container, emptyLabel);
     }
+    let refreshSequence = 0;
     async function loadAll() {
+        const ticket = ++refreshSequence;
+        const directoryRead = directory.beginRefresh();
         clearError();
+        setPageState("正在刷新组织、成员与业务空间…");
         const [departments, positions, members] = await Promise.all([
             api("/api/v1/organization/departments"), api("/api/v1/organization/positions"), api("/api/v1/organization/directory")
         ]);
+        if (ticket !== refreshSequence || session()?.accessToken !== state.token) return;
         renderSimpleRows(document.querySelector("#departments"), departments, "暂无部门", item => item.parentId ? "子部门" : "顶级部门");
+        const spaceDepartment = document.querySelector("#spaceDepartment"); spaceDepartment.replaceChildren(new Option("不指定", ""));
+        departments.forEach(item => spaceDepartment.append(new Option(item.name, item.id)));
         renderSimpleRows(document.querySelector("#positions"), positions, "暂无岗位", () => "");
-        renderMembers(members);
+        directory.acceptRefresh(directoryRead, departments, members);
+        const spaceAdministrators = document.createElement("fieldset"); spaceAdministrators.id = "spaceAdministrators";
+        spaceAdministrators.append(text("legend", "空间管理员（可选，创建者始终保留）"));
+        for (const item of members) { const label = document.createElement("label"), input = document.createElement("input");
+            input.type = "checkbox"; input.value = item.id; label.append(input, document.createTextNode(item.displayName)); spaceAdministrators.append(label); }
+        document.querySelector("#spaceAdmin").querySelector("#spaceAdministrators")?.remove();
+        document.querySelector("#createSpace").before(spaceAdministrators);
+        await loadBusinessSpaces();
+        if (state.administrator) await loadIdentitySecurity();
         document.querySelector("#content").classList.remove("hidden");
+        clearPageState();
     }
-    function renderMembers(members) {
-        const body = document.querySelector("#members"); body.replaceChildren();
-        for (const item of members) {
-            const row = document.createElement("tr"), identity = document.createElement("td");
-            identity.append(text("span", item.displayName), document.createElement("br"), text("small", item.username, "muted"));
-            row.append(identity, text("td", item.employeeNo || "—"), text("td", item.phone || "无权查看"), text("td", item.email || "无权查看"));
-            body.append(row);
-        }
+    async function loadIdentitySecurity() {
+        const [policy, invitations] = await Promise.all([api("/api/v1/identity/admin/login-policy"), api("/api/v1/identity/admin/invitations")]);
+        for (const key of ["passwordEnabled","emailCodeEnabled","phoneCodeEnabled","invitationRegistrationEnabled","openRegistrationEnabled"])
+            document.querySelector(`#${key}`).checked = policy[key];
+        const box = document.querySelector("#invitations"); box.replaceChildren();
+        for (const item of invitations) { const row = document.createElement("div"); row.className = "row";
+            const status = item.revokedAt ? "已撤销" : item.usedCount >= item.maxUses ? "已用完" : new Date(item.expiresAt) <= new Date() ? "已过期" : "有效";
+            const main = document.createElement("div"); main.className = "row-main"; main.append(text("strong", item.displayName || item.username || item.email || item.phone || "通用企业邀请"), text("small", `${status} · 已用 ${item.usedCount}/${item.maxUses} · ${new Date(item.expiresAt).toLocaleString()}`));
+            row.append(main, text("span", status, `status ${status === "有效" ? "APPROVED" : "CANCELLED"}`));
+            if (status === "有效") { const revoke = text("button", "撤销", "danger"); revoke.onclick = async () => { if (!confirm("确认撤销该邀请？")) return; try { await api(`/api/v1/identity/admin/invitations/${item.id}/revoke`, {method:"POST", body:JSON.stringify({confirmation:"REVOKE_INVITATION"})}); await loadIdentitySecurity(); } catch(error) { showError(error); } }; row.append(revoke); }
+            box.append(row); }
+        if (!invitations.length) empty(box, "暂无企业邀请");
     }
+    async function loadBusinessSpaces() {
+        const spaces = await api("/api/v1/organization/business-spaces"), box = document.querySelector("#businessSpaces"); box.replaceChildren();
+        for (const space of spaces) { const row = document.createElement("div"); row.className = "tree-row";
+            const detail = document.createElement("div"); detail.append(text("span", space.name), document.createElement("br"),
+                text("small", `${space.joinRule} · ${space.visibility} · ${space.status} · ${space.regions.map(item => item.name).join("、") || "暂无区域"}`, "muted"));
+            row.append(detail);
+            if (state.administrator) {
+                const region = text("button", "新增区域", "secondary"); region.onclick = async () => {
+                    const name = prompt("区域名称"); if (!name) return;
+                    try { await api(`/api/v1/organization/business-spaces/${space.id}/regions`, {method:"POST", body:JSON.stringify({name, sortOrder:space.regions.length})}); await loadBusinessSpaces(); }
+                    catch(error) { showError(error); }
+                };
+                const toggle = text("button", space.status === "ACTIVE" ? "停用" : "恢复", "secondary"); toggle.onclick = async () => {
+                    try { await api(`/api/v1/organization/business-spaces/${space.id}`, {method:"PUT", body:JSON.stringify({
+                        name:space.name, description:space.description, visibility:space.visibility,
+                        visibilityDepartmentId:space.visibilityDepartmentId, joinRule:space.joinRule,
+                        status:space.status === "ACTIVE" ? "DISABLED" : "ACTIVE", administratorUserIds:[]})}); await loadBusinessSpaces(); }
+                    catch(error) { showError(error); }
+                };
+                row.append(region, toggle);
+            }
+            box.append(row); }
+        if (!spaces.length) empty(box, "暂无业务空间");
+    }
+    function selectedSpaceAdministratorIds() {
+        return [...document.querySelectorAll("#spaceAdministrators input:checked")].map(input => input.value);
+    }
+    const directory = createOrganizationDirectory({
+        get: id => document.getElementById(id), state, session, api, text, showError, clearError,
+        confirm: window.confirm.bind(window)
+    });
     async function initialize() {
         const current = session();
         if (!current?.accessToken) { document.querySelector("#noSession").classList.remove("hidden"); return; }
@@ -83,18 +194,31 @@
         try {
             state.me = await api("/api/v1/identity/me");
             const administrator = state.me.role === "TENANT_ADMIN";
+            state.administrator = administrator;
             document.querySelector("#identity").textContent = `${state.me.displayName}（@${state.me.username}）· ${state.me.tenantName} · ${administrator ? "企业管理员" : "只读组织目录"}`;
             document.querySelector("#departmentAdmin").classList.toggle("hidden", !administrator);
             document.querySelector("#positionAdmin").classList.toggle("hidden", !administrator);
+            document.querySelector("#spaceAdmin").classList.toggle("hidden", !administrator);
+            document.querySelector("#identitySecurity").classList.toggle("hidden", !administrator);
             await loadAll();
         } catch (error) {
             showError(new Error(`组织管理加载失败：${error.message}`));
+            setPageState("企业管理数据加载失败；权限、登录状态或网络恢复后可重试。", true);
         }
     }
+    retryLoad.onclick = () => initialize();
     document.querySelector("#addDepartment").onclick = async () => { try { await api("/api/v1/organization/departments", {method:"POST", body:JSON.stringify({name:document.querySelector("#departmentName").value, sortOrder:0})}); document.querySelector("#departmentName").value=""; await loadAll(); } catch(error) { showError(error); } };
     document.querySelector("#addPosition").onclick = async () => { try { await api("/api/v1/organization/positions", {method:"POST", body:JSON.stringify({name:document.querySelector("#positionName").value})}); document.querySelector("#positionName").value=""; await loadAll(); } catch(error) { showError(error); } };
-    document.querySelector("#search").onclick = async () => { try { clearError(); renderMembers(await api(`/api/v1/organization/directory?keyword=${encodeURIComponent(document.querySelector("#keyword").value)}`)); } catch(error) { showError(error); } };
-    document.querySelector("#clear").onclick = async () => { document.querySelector("#keyword").value=""; try { renderMembers(await api("/api/v1/organization/directory")); } catch(error) { showError(error); } };
+    document.querySelector("#createSpace").onclick = async () => { try {
+        const visibility = document.querySelector("#spaceVisibility").value;
+        await api("/api/v1/organization/business-spaces", {method:"POST", body:JSON.stringify({
+            name:document.querySelector("#spaceName").value, description:document.querySelector("#spaceDescription").value,
+            visibility, visibilityDepartmentId:visibility === "DEPARTMENT" ? document.querySelector("#spaceDepartment").value || null : null,
+            joinRule:document.querySelector("#spaceJoinRule").value, administratorUserIds:selectedSpaceAdministratorIds()})});
+        document.querySelector("#spaceName").value=""; document.querySelector("#spaceDescription").value=""; await loadBusinessSpaces();
+    } catch(error) { showError(error); } };
+    document.querySelector("#saveLoginPolicy").onclick = async () => { try { await api("/api/v1/identity/admin/login-policy", {method:"PATCH", body:JSON.stringify({passwordEnabled:passwordEnabled.checked,emailCodeEnabled:emailCodeEnabled.checked,phoneCodeEnabled:phoneCodeEnabled.checked,invitationRegistrationEnabled:invitationRegistrationEnabled.checked,openRegistrationEnabled:openRegistrationEnabled.checked})}); const result=document.querySelector("#invitationResult"); result.textContent="登录策略已保存"; result.classList.remove("hidden"); } catch(error) { showError(error); } };
+    document.querySelector("#createInvitation").onclick = async () => { try { const created = await api("/api/v1/identity/admin/invitations", {method:"POST", body:JSON.stringify({username:inviteUsername.value || null,displayName:inviteDisplayName.value || null,email:inviteEmail.value || null,phone:invitePhone.value || null,expiresInHours:Number(inviteHours.value),maxUses:Number(inviteUses.value)})}); const result=document.querySelector("#invitationResult"); result.textContent=`邀请口令（仅显示一次）：${created.token}`; result.classList.remove("hidden"); await loadIdentitySecurity(); } catch(error) { showError(error); } };
     initialize();
 </script>
 </body>

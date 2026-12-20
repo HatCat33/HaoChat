@@ -1,5 +1,7 @@
 package com.haochat.mobile.ui
 
+import com.haochat.mobile.office.canPerform
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -59,18 +61,16 @@ import com.haochat.sync.copyLimited
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlinx.coroutines.delay
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DeviceCenter(state: MainUiState, viewModel: MainViewModel) {
-    var pendingAction by remember { mutableStateOf<DeviceSecurityAction?>(null) }
+    var pendingAction by remember(state.devices, state.deviceLoading) { mutableStateOf<DeviceSecurityAction?>(null) }
+    var query by remember { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("ALL") }
-    val visibleDevices = remember(state.devices, filter) { filterDevices(state.devices, filter) }
+    val visibleDevices = remember(state.devices, filter, query) { filterDevices(state.devices, filter, query) }
     val summary = remember(state.devices) { accountSecuritySummary(state.devices) }
     val sections = remember(visibleDevices) { deviceSections(visibleDevices) }
     BackHandler(onBack = viewModel::closeDevices)
@@ -78,18 +78,30 @@ internal fun DeviceCenter(state: MainUiState, viewModel: MainViewModel) {
         Scaffold(
             topBar = {
                 HaoChatDetailTopBar("登录设备", viewModel::closeDevices, subtitle = "会话与设备安全") {
-                        IconButton(viewModel::loadDevices) { Icon(Icons.Default.Refresh, "刷新设备") }
+                    IconButton(viewModel::loadDevices, enabled = !state.deviceLoading && !state.deviceWriting) {
+                        Icon(Icons.Default.Refresh, "刷新设备")
+                    }
                 }
             },
         ) { padding ->
-            if (state.devices.isEmpty()) {
-                EmptyState("暂无设备", "登录过的设备会显示在这里", Modifier.padding(padding))
+            if (state.deviceLoading || state.deviceWriting) {
+                Column(Modifier.fillMaxWidth().padding(padding)) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(if (state.deviceWriting) "正在提交设备操作…" else "正在核对设备状态…", Modifier.padding(16.dp))
+                }
+            } else if (state.devices.isEmpty()) {
+                Column(Modifier.padding(padding)) {
+                    state.deviceReceipt?.let { Text(it, Modifier.padding(16.dp)) }
+                    EmptyState(state.deviceError ?: "暂无设备", if (state.deviceError != null) "点击右上角刷新"
+                        else "登录过的设备会显示在这里", Modifier.fillMaxWidth())
+                }
             } else {
                 LazyColumn(
-                    Modifier.fillMaxSize().padding(padding),
-                    contentPadding = PaddingValues(16.dp),
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding),
+                    contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    state.deviceReceipt?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.primary) } }
                     item {
                         HaoChatHeroCard(
                             eyebrow = "账号安全",
@@ -102,6 +114,13 @@ internal fun DeviceCenter(state: MainUiState, viewModel: MainViewModel) {
                     item {
                         Text("仅展示当前账号的登录设备。高风险操作必须二次确认，执行后会由服务端立即撤销相关会话。",
                             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                    item {
+                        HaoChatSearchBar(
+                            value = query,
+                            onValueChange = { query = it.take(80) },
+                            placeholder = "查找本人设备名称或平台",
+                        )
                     }
                     item {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -123,13 +142,14 @@ internal fun DeviceCenter(state: MainUiState, viewModel: MainViewModel) {
                         }
                     }
                     if (visibleDevices.isEmpty()) item {
-                        Text("此分类暂无设备，可切换其他筛选", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (query.isBlank()) "此分类暂无设备，可切换其他筛选" else "此分类没有匹配的本人设备",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
     }
-    pendingAction?.let { pending ->
+    pendingAction?.takeIf { it.device in state.devices && it.device.canPerform(it.action) }?.let { pending ->
         val disabling = pending.action == "DISABLE"
         val restoring = pending.action == "RESTORE"
         AlertDialog(
@@ -154,7 +174,7 @@ internal fun DeviceCenter(state: MainUiState, viewModel: MainViewModel) {
 
 @Composable
 private fun DeviceCard(device: AccountDevice, onAction: (String) -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    HaoChatCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(devicePlatformIcon(device.platform), null, tint = MaterialTheme.colorScheme.primary)
@@ -173,7 +193,7 @@ private fun DeviceCard(device: AccountDevice, onAction: (String) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "活跃会话 ${device.activeSessionCount} · 最近活跃 ${formatDeviceTime(device.lastActiveAt)}",
+                "活跃会话 ${device.activeSessionCount} · 最近活跃 ${EventTime.SHORT.display(device.lastActiveAt)}",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.outline,
             )
@@ -236,7 +256,10 @@ internal fun deviceFilters(): List<Pair<String, String>> = listOf(
     "ALL" to "全部", "ATTENTION" to "需关注", "ACTIVE" to "有会话", "DISABLED" to "已禁用",
 )
 
-internal fun filterDevices(devices: List<AccountDevice>, filter: String): List<AccountDevice> = devices.filter { device ->
+internal fun filterDevices(devices: List<AccountDevice>, filter: String, query: String = ""): List<AccountDevice> = devices.filter { device ->
+    val term = query.trim()
+    if (term.isNotEmpty() && !device.name.contains(term, true) && !device.platform.contains(term, true) &&
+        !devicePlatformLabel(device.platform).contains(term, true)) return@filter false
     when (filter) {
         "ATTENTION" -> deviceNeedsAttention(device)
         "ACTIVE" -> device.activeSessionCount > 0
@@ -290,7 +313,3 @@ private fun devicePlatformIcon(platform: String): ImageVector = when (platform) 
     "WINDOWS" -> Icons.Default.DesktopWindows
     else -> Icons.Default.Devices
 }
-
-private fun formatDeviceTime(raw: String): String = runCatching {
-    DateTimeFormatter.ofPattern("M月d日 HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault()))
-}.getOrDefault(raw)

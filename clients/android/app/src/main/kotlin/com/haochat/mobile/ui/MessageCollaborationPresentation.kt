@@ -11,6 +11,7 @@ internal fun messageStatusLabels(message: ChatMessage): List<String> = buildList
 internal fun messageFooterStatusLabels(message: ChatMessage, favorite: Boolean = false): List<String> = buildList {
     addAll(messageStatusLabels(message).filterNot { it == "重要" })
     if (favorite && message.recalledAt == null) add("已收藏")
+    if (message.messageType == "VOICE" && message.recalledAt == null) add("受控语音")
     if (message.messageType == "FILE" && message.recalledAt == null) add("受控文件")
 }
 
@@ -63,6 +64,11 @@ internal fun canEditMessage(message: ChatMessage, currentUserId: String?): Boole
 internal fun canRecallMessage(message: ChatMessage, currentUserId: String?): Boolean =
     message.senderUserId == currentUserId && message.recalledAt == null
 
+internal fun canCopyMessage(message: ChatMessage): Boolean =
+    message.messageType == "TEXT" && message.recalledAt == null && message.content.isNotBlank()
+
+internal fun canSelectMessage(message: ChatMessage): Boolean = message.recalledAt == null
+
 internal data class MessageActionPresentation(
     val id: String,
     val label: String,
@@ -77,7 +83,9 @@ internal fun messageActionPresentations(
 ): List<MessageActionPresentation> = buildList {
     if (message.recalledAt != null) return@buildList
     if (!replyShownDirectly) add(MessageActionPresentation("REPLY", "回复"))
+    if (canCopyMessage(message)) add(MessageActionPresentation("COPY", "复制"))
     add(MessageActionPresentation("FORWARD", "站内转发"))
+    add(MessageActionPresentation("MULTI_SELECT", "多选"))
     add(MessageActionPresentation("FAVORITE", if (favorite) "取消收藏" else "收藏"))
     if (canEditMessage(message, currentUserId)) add(MessageActionPresentation("EDIT", "编辑"))
     if (canRecallMessage(message, currentUserId)) {
@@ -85,9 +93,29 @@ internal fun messageActionPresentations(
     }
 }
 
+internal fun toggleMessageSelection(selected: Set<String>, message: ChatMessage, maximum: Int = 50): Set<String> {
+    if (!canSelectMessage(message)) return selected
+    if (message.id in selected) return selected - message.id
+    if (selected.size >= maximum) return selected
+    return selected + message.id
+}
+
+internal fun selectedForwardMessages(messages: List<ChatMessage>, selected: Set<String>): List<ChatMessage> =
+    messages.filter { it.id in selected && canSelectMessage(it) }.sortedBy(ChatMessage::sequence)
+
+internal fun mergedForwardEnabled(messages: List<ChatMessage>, selected: Set<String>): Boolean =
+    selectedForwardMessages(messages, selected).size in 2..50
+
+internal fun messageSelectionSummary(messages: List<ChatMessage>, selected: Set<String>): String =
+    "已选择 ${selectedForwardMessages(messages, selected).size} 条消息"
+
 internal fun messageActionPanelSummary(message: ChatMessage, mine: Boolean): String {
     val sender = if (mine) "我发送的消息" else message.senderDisplayName?.takeIf(String::isNotBlank) ?: "对方消息"
-    val type = if (message.messageType == "FILE") "文件" else "文本"
+    val type = when (message.messageType) {
+        "VOICE" -> "语音"
+        "FILE" -> "文件"
+        else -> "文本"
+    }
     return "$sender · $type · ${formatConversationTime(message.createdAt)}"
 }
 
@@ -122,15 +150,26 @@ internal fun composerToolPresentations(
     group: Boolean,
     fileReading: Boolean,
     important: Boolean,
+    canSendControlledImportant: Boolean = group,
 ): List<ComposerToolPresentation> = buildList {
+    add(ComposerToolPresentation("IMAGE", if (fileReading) "读取中" else "图片", enabled = !fileReading))
+    add(ComposerToolPresentation("CAMERA", if (fileReading) "读取中" else "拍摄", enabled = !fileReading))
     add(ComposerToolPresentation("FILE", if (fileReading) "读取中" else "文件", enabled = !fileReading))
-    add(ComposerToolPresentation("IMPORTANT", if (important) "已重要" else "重要", selected = important))
+    if (canSendControlledImportant) {
+        add(ComposerToolPresentation("IMPORTANT", if (important) "已重要" else "重要", selected = important))
+    }
     if (group) {
+        add(ComposerToolPresentation("POLL", "投票"))
+        add(ComposerToolPresentation("CHECK_IN", "签到"))
+        add(ComposerToolPresentation("COLLECTION", "收集"))
         add(ComposerToolPresentation("MENTION", "提及"))
         add(ComposerToolPresentation("SEARCH", "查找"))
         add(ComposerToolPresentation("GROUP_INFO", "群详情"))
     }
 }
+
+internal fun canSendControlledImportant(groupRole: String?, tenantRole: String?): Boolean =
+    groupRole != null && (groupRole in setOf("OWNER", "ADMIN") || tenantRole == "TENANT_ADMIN")
 
 internal fun composerToolsAccessibilityLabel(expanded: Boolean, activeCount: Int): String = buildString {
     append(if (expanded) "收起聊天工具" else "展开聊天工具")

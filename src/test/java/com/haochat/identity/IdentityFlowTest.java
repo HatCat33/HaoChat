@@ -17,6 +17,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import com.haochat.messaging.RealtimeTicketService;
+import org.springframework.web.server.ResponseStatusException;
 
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(properties = "management.health.redis.enabled=false")
@@ -40,6 +41,7 @@ class IdentityFlowTest {
     void cleanDatabase() {
         jdbc.execute("DELETE FROM account_handoffs");
         jdbc.execute("DELETE FROM device_verification_challenges");
+        jdbc.execute("DELETE FROM identity_verification_challenges");
         jdbc.execute("DELETE FROM in_app_notifications");
         jdbc.execute("DELETE FROM group_messages");
         jdbc.execute("DELETE FROM group_members");
@@ -61,6 +63,43 @@ class IdentityFlowTest {
         jdbc.execute("DELETE FROM users");
         jdbc.execute("DELETE FROM login_attempts");
         jdbc.execute("DELETE FROM tenants");
+    }
+
+    @Test
+    void invitationAndVerificationLoginHonorPolicyUsageAndReplayBoundaries() {
+        IdentityService.BootstrapResult bootstrap = identityService.bootstrap(
+                "tenant-auth", "认证企业", "admin", "管理员", "strong-password-1", "bootstrap");
+        AuthPrincipal admin = new AuthPrincipal(bootstrap.tenantId(), bootstrap.userId(), "admin", "管理员",
+                "TENANT_ADMIN");
+        identityService.updateLoginPolicy(admin, true, true, true, true, false, "policy");
+        IdentityService.InvitationResult invitation = identityService.createInvitation(admin, "member", "成员",
+                "member@example.com", "+8613800000000", 24, 1, "invite");
+        assertThat(invitation.token()).isNotBlank();
+        assertThat(identityService.inspectInvitation(invitation.token()).tenantCode()).isEqualTo("tenant-auth");
+        IdentityService.LoginResult accepted = identityService.acceptInvitation(invitation.token(), null, null,
+                "strong-password-2", null, null, new IdentityService.DeviceDescriptor(
+                        "device_identifier_9001", "Android 手机", "ANDROID"), "accept");
+        assertThat(accepted.displayName()).isEqualTo("成员");
+        assertThat(org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class,
+                () -> identityService.inspectInvitation(invitation.token())).getStatusCode().value()).isEqualTo(409);
+
+        UUID challengeId = UUID.randomUUID();
+        String code = "246810";
+        jdbc.update("""
+                INSERT INTO identity_verification_challenges
+                    (id, tenant_id, user_id, purpose, channel, destination_hash, destination_hint, code_hash,
+                     expires_at, delivery_status)
+                VALUES (?, ?, ?, 'LOGIN', 'EMAIL', ?, 'm***@example.com', ?,
+                    CURRENT_TIMESTAMP + INTERVAL '10 minutes', 'DELIVERED')
+                """, challengeId, bootstrap.tenantId(), accepted.userId(), TokenHasher.sha256("member@example.com"),
+                TokenHasher.sha256(challengeId + ":" + code));
+        IdentityService.LoginResult verified = identityService.verifyVerificationLogin(challengeId, code,
+                new IdentityService.DeviceDescriptor("device_identifier_9001", "Android 手机", "ANDROID"), "verify");
+        assertThat(verified.tokens().accessToken()).isNotBlank();
+        assertThat(org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class,
+                () -> identityService.verifyVerificationLogin(challengeId, code,
+                        new IdentityService.DeviceDescriptor("device_identifier_9001", "Android 手机", "ANDROID"),
+                        "replay")).getStatusCode().value()).isEqualTo(409);
     }
 
     @Test

@@ -59,11 +59,11 @@ class MessageCollaborationPresentationTest {
     fun `message action panel exposes only valid existing operations`() {
         val ownText = message()
         assertEquals(
-            listOf("REPLY", "FORWARD", "FAVORITE", "EDIT", "RECALL"),
+            listOf("REPLY", "COPY", "FORWARD", "MULTI_SELECT", "FAVORITE", "EDIT", "RECALL"),
             messageActionPresentations(ownText, "sender", favorite = false, replyShownDirectly = false).map { it.id },
         )
         assertEquals(
-            listOf("FORWARD", "FAVORITE"),
+            listOf("COPY", "FORWARD", "MULTI_SELECT", "FAVORITE"),
             messageActionPresentations(ownText, "other", favorite = true, replyShownDirectly = true).map { it.id },
         )
         assertEquals(
@@ -79,6 +79,35 @@ class MessageCollaborationPresentationTest {
     }
 
     @Test
+    fun `copy and multi select reject recalled content and preserve source order`() {
+        val first = message().copy(id = "first", sequence = 1)
+        val second = message().copy(id = "second", sequence = 2, messageType = "FILE")
+        val recalled = message().copy(id = "recalled", sequence = 3, recalledAt = "2026-12-05T10:01:00Z")
+        assertTrue(canCopyMessage(first))
+        assertFalse(canCopyMessage(second))
+        assertFalse(canCopyMessage(recalled))
+        assertFalse(canSelectMessage(recalled))
+
+        var selected = toggleMessageSelection(emptySet(), second)
+        selected = toggleMessageSelection(selected, first)
+        selected = toggleMessageSelection(selected, recalled)
+        assertEquals(listOf("first", "second"), selectedForwardMessages(listOf(second, recalled, first), selected).map { it.id })
+        assertTrue(mergedForwardEnabled(listOf(first, second), selected))
+        assertEquals("已选择 2 条消息", messageSelectionSummary(listOf(first, second), selected))
+        assertEquals(setOf("first"), toggleMessageSelection(selected, second))
+    }
+
+    @Test
+    fun `multi select enforces the service maximum`() {
+        val selected = (1..50).map { "m$it" }.toSet()
+        assertEquals(selected, toggleMessageSelection(selected, message().copy(id = "overflow")))
+        assertFalse(mergedForwardEnabled(
+            (1..51).map { message().copy(id = "m$it", sequence = it.toLong()) },
+            (1..51).map { "m$it" }.toSet(),
+        ))
+    }
+
+    @Test
     fun `message action panel summary avoids internal identifiers`() {
         val mine = messageActionPanelSummary(message(), mine = true)
         val peer = messageActionPanelSummary(
@@ -87,6 +116,8 @@ class MessageCollaborationPresentationTest {
         )
         assertTrue(mine.startsWith("我发送的消息 · 文本 · "))
         assertTrue(peer.startsWith("陈晓 · 文件 · "))
+        assertTrue(messageActionPanelSummary(message().copy(messageType = "VOICE"), mine = true)
+            .startsWith("我发送的消息 · 语音 · "))
         assertFalse(mine.contains("message"))
         assertFalse(peer.contains("conversation"))
     }
@@ -101,6 +132,8 @@ class MessageCollaborationPresentationTest {
         )
         assertEquals(null, messageFooterAccessibilityLabel(message(), false, null))
         assertEquals(emptyList(), messageFooterStatusLabels(message().copy(recalledAt = "2026-12-05T10:01:00Z"), true))
+        assertEquals(listOf("已收藏", "受控语音"),
+            messageFooterStatusLabels(message().copy(messageType = "VOICE"), favorite = true))
     }
 
     @Test
@@ -151,15 +184,28 @@ class MessageCollaborationPresentationTest {
     @Test
     fun `composer tools match real direct and group capabilities`() {
         assertEquals(
-            listOf("FILE", "IMPORTANT"),
-            composerToolPresentations(group = false, fileReading = false, important = false).map { it.id },
+            listOf("IMAGE", "CAMERA", "FILE"),
+            composerToolPresentations(group = false, fileReading = false, important = false,
+                canSendControlledImportant = false).map { it.id },
         )
         val groupTools = composerToolPresentations(group = true, fileReading = true, important = true)
-        assertEquals(listOf("FILE", "IMPORTANT", "MENTION", "SEARCH", "GROUP_INFO"), groupTools.map { it.id })
+        assertEquals(
+            listOf("IMAGE", "CAMERA", "FILE", "IMPORTANT", "POLL", "CHECK_IN", "COLLECTION", "MENTION", "SEARCH", "GROUP_INFO"),
+            groupTools.map { it.id },
+        )
         assertFalse(groupTools.first().enabled)
-        assertTrue(groupTools[1].selected)
+        assertTrue(groupTools[3].selected)
         assertEquals("展开聊天工具，1 项已启用", composerToolsAccessibilityLabel(false, 1))
         assertEquals("收起聊天工具", composerToolsAccessibilityLabel(true, 0))
+    }
+
+    @Test
+    fun `controlled important entry matches group and tenant administrator authorization`() {
+        assertTrue(canSendControlledImportant("OWNER", "MEMBER"))
+        assertTrue(canSendControlledImportant("ADMIN", "MEMBER"))
+        assertTrue(canSendControlledImportant("MEMBER", "TENANT_ADMIN"))
+        assertFalse(canSendControlledImportant("MEMBER", "MEMBER"))
+        assertFalse(canSendControlledImportant(null, "TENANT_ADMIN"))
     }
 
     private fun message(important: Boolean = false, edited: Boolean = false) = ChatMessage(

@@ -6,6 +6,22 @@ import org.junit.Test
 import kotlin.test.assertEquals
 
 class DirectoryPresentationTest {
+    @Test
+    fun categoriesSeparateInternalFavoritesAndExternalContacts() {
+        val internal = DirectoryMember("i", "internal", "内部", null, "ACTIVE")
+        val favorite = DirectoryMember("f", "favorite", "常用外部", null, "ACTIVE", memberType = "EXTERNAL",
+            externalOrganization = "供应商", favorite = true)
+        val visitor = DirectoryMember("v", "visitor", "访客", null, "ACTIVE", memberType = "VISITOR")
+        val members = listOf(internal, favorite, visitor)
+
+        assertEquals(listOf("i"), filterDirectoryCategory(members, ContactDirectoryCategory.INTERNAL).map { it.id })
+        assertEquals(listOf("f"), filterDirectoryCategory(members, ContactDirectoryCategory.FAVORITES).map { it.id })
+        assertEquals(listOf("f", "v"),
+            filterDirectoryCategory(members, ContactDirectoryCategory.EXTERNAL).map { it.id })
+        assertEquals("外部 · 供应商", externalIdentitySummary(favorite))
+        assertEquals("访客", externalIdentitySummary(visitor))
+    }
+
     private val members = listOf(
         DirectoryMember("2", "zhangsan", "张三", "E002", "ACTIVE"),
         DirectoryMember("3", "archived", "历史成员", "E003", "DISABLED"),

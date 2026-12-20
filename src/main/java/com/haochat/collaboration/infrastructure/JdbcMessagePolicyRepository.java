@@ -21,11 +21,14 @@ public class JdbcMessagePolicyRepository implements MessagePolicyRepository {
     public Optional<MessagePolicyController.Policy> find(UUID tenantId) {
         return jdbc.query("""
                 SELECT recall_minutes, edit_enabled, edit_minutes, retention_days,
-                       notification_preview_enabled, updated_at
+                       notification_preview_enabled, sensitive_screen_capture_blocked,
+                       dynamic_watermark_enabled, updated_at
                 FROM tenant_message_policies WHERE tenant_id = ?
                 """, (rs, row) -> new MessagePolicyController.Policy(rs.getInt("recall_minutes"),
                         rs.getBoolean("edit_enabled"), rs.getInt("edit_minutes"), rs.getInt("retention_days"),
                         rs.getBoolean("notification_preview_enabled"),
+                        rs.getBoolean("sensitive_screen_capture_blocked"),
+                        rs.getBoolean("dynamic_watermark_enabled"),
                         rs.getTimestamp("updated_at").toInstant()), tenantId).stream().findFirst();
     }
 
@@ -33,7 +36,8 @@ public class JdbcMessagePolicyRepository implements MessagePolicyRepository {
     public MessagePolicyReader.Policy behaviorFor(UUID tenantId) {
         return find(tenantId)
                 .map(policy -> new MessagePolicyReader.Policy(policy.recallMinutes(), policy.editEnabled(),
-                        policy.editMinutes(), policy.notificationPreviewEnabled()))
+                        policy.editMinutes(), policy.notificationPreviewEnabled(),
+                        policy.sensitiveScreenCaptureBlocked(), policy.dynamicWatermarkEnabled()))
                 .orElseGet(MessagePolicyReader.Policy::defaults);
     }
 
@@ -42,15 +46,19 @@ public class JdbcMessagePolicyRepository implements MessagePolicyRepository {
         jdbc.update("""
                 INSERT INTO tenant_message_policies
                     (tenant_id, recall_minutes, edit_enabled, edit_minutes, retention_days,
-                     notification_preview_enabled, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                     notification_preview_enabled, sensitive_screen_capture_blocked,
+                     dynamic_watermark_enabled, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (tenant_id) DO UPDATE SET recall_minutes = EXCLUDED.recall_minutes,
                   edit_enabled = EXCLUDED.edit_enabled, edit_minutes = EXCLUDED.edit_minutes,
                   retention_days = EXCLUDED.retention_days,
                   notification_preview_enabled = EXCLUDED.notification_preview_enabled,
+                  sensitive_screen_capture_blocked = EXCLUDED.sensitive_screen_capture_blocked,
+                  dynamic_watermark_enabled = EXCLUDED.dynamic_watermark_enabled,
                   updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP
                 """, tenantId, body.recallMinutes(), body.editEnabled(), body.editMinutes(), body.retentionDays(),
-                body.notificationPreviewEnabled(), updatedBy);
+                body.notificationPreviewEnabled(), body.sensitiveScreenCaptureBlocked(),
+                body.dynamicWatermarkEnabled(), updatedBy);
     }
 
     @Override

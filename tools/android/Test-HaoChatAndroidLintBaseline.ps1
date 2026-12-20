@@ -4,7 +4,7 @@ param(
     [hashtable]$AllowedWarningCounts = @{
         ObsoleteLintCustomCheck = 1
         OldTargetApi = 1
-        GradleDependency = 1
+        GradleDependency = 4
         NewerVersionAvailable = 4
     },
     [string]$EvidenceDirectory

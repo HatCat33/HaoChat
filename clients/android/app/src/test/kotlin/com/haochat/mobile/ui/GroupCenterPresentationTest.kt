@@ -1,6 +1,7 @@
 package com.haochat.mobile.ui
 
 import com.haochat.mobile.model.DirectoryMember
+import com.haochat.mobile.model.GroupTemplate
 import com.haochat.mobile.model.GroupMember
 import org.junit.Test
 import java.time.Instant
@@ -8,6 +9,28 @@ import java.time.ZoneId
 import kotlin.test.assertEquals
 
 class GroupCenterPresentationTest {
+    @Test
+    fun expiredAndInvalidMuteTimesDoNotCountAsActiveRestrictions() {
+        val members = listOf(
+            GroupMember("expired", "expired", "已到期成员", "MEMBER", Instant.now().minusSeconds(60).toString()),
+            GroupMember("invalid", "invalid", "待核对成员", "MEMBER", "invalid"),
+        )
+        assertEquals(emptyList(), filterGroupMembers(members, "", "MUTED"))
+        assertEquals(0, groupMemberFilterCounts(members).getValue("MUTED"))
+        assertEquals(0, groupCollaborationSummary("OWNER", 2, members, false, "ALL_MEMBERS").mutedMembers)
+    }
+
+    @Test
+    fun groupTypesAndTemplatePolicyArePresentedWithoutInternalCodes() {
+        val template = GroupTemplate(
+            "project-default", "项目协作", "PROJECT", "项目资料集中协作", true, "MANAGERS_ONLY",
+        )
+        assertEquals("项目群", groupTypeLabel("PROJECT"))
+        assertEquals("业务空间群", groupTypeLabel("BUSINESS_SPACE"))
+        assertEquals("默认全员禁言 · 仅群主管理员可见 · 项目资料集中协作",
+            groupTemplatePolicySummary(template))
+    }
+
     private val directory = listOf(
         DirectoryMember("1", "zhang.san", "张三", "E003", "ACTIVE"),
         DirectoryMember("2", "li.si", "李四", null, "DISABLED"),
@@ -56,7 +79,8 @@ class GroupCenterPresentationTest {
     fun `group policy impact states both governance dimensions`() {
         assertEquals(true, groupPolicyImpact(true, "MANAGERS_ONLY").contains("全员禁言：开启"))
         assertEquals(true, groupPolicyImpact(true, "MANAGERS_ONLY").contains("仅群主管理员可见"))
-        assertEquals(true, groupPolicyImpact(false, "ALL_MEMBERS").contains("CONFIRM_GOVERNANCE_CHANGE"))
+        assertEquals(true, groupPolicyImpact(false, "ALL_MEMBERS").contains("记录操作日志"))
+        assertEquals(false, groupPolicyImpact(false, "ALL_MEMBERS").contains("CONFIRM_GOVERNANCE_CHANGE"))
     }
 
     @Test
@@ -68,7 +92,7 @@ class GroupCenterPresentationTest {
         )
 
         assertEquals(listOf("1", "2"), filterGroupMembers(members, "", "MANAGERS").map { it.userId })
-        assertEquals(listOf("2"), filterGroupMembers(members, "", "MUTED").map { it.userId })
+        assertEquals(listOf("2"), filterGroupMembers(members, "", "MUTED", Instant.parse("2026-12-06T00:00:00Z")).map { it.userId })
         assertEquals(listOf("2"), filterGroupMembers(members, "乙", "MANAGERS").map { it.userId })
         assertEquals(listOf("3"), filterGroupMembers(members, "member", "ALL").map { it.userId })
     }
@@ -84,7 +108,7 @@ class GroupCenterPresentationTest {
         )
         assertEquals(listOf("o", "a", "m1", "m2", "future"),
             filterGroupMembers(members, "", "ALL").map { it.userId })
-        assertEquals(mapOf("ALL" to 5, "MANAGERS" to 2, "MUTED" to 1), groupMemberFilterCounts(members))
+        assertEquals(mapOf("ALL" to 5, "MANAGERS" to 2, "MUTED" to 1), groupMemberFilterCounts(members, Instant.parse("2026-12-09T00:00:00Z")))
     }
 
     @Test
@@ -94,7 +118,7 @@ class GroupCenterPresentationTest {
         assertEquals(null, groupMuteStatusLabel(null, now, zone))
         assertEquals("禁言至 12月10日 09:00", groupMuteStatusLabel("2026-12-10T01:00:00Z", now, zone))
         assertEquals("禁言已到期", groupMuteStatusLabel("2026-12-08T01:00:00Z", now, zone))
-        assertEquals("已禁言", groupMuteStatusLabel("invalid", now, zone))
+        assertEquals("禁言状态待核对", groupMuteStatusLabel("invalid", now, zone))
     }
 
     @Test
@@ -120,7 +144,7 @@ class GroupCenterPresentationTest {
             GroupMember("admin", "admin", "管理员", "ADMIN", "2026-12-07T00:00:00Z"),
             GroupMember("member", "member", "成员", "MEMBER"),
         )
-        val summary = groupCollaborationSummary("ADMIN", 12, members, true, "MANAGERS_ONLY")
+        val summary = groupCollaborationSummary("ADMIN", 12, members, true, "MANAGERS_ONLY", Instant.parse("2026-12-06T00:00:00Z"))
 
         assertEquals("管理员", summary.roleLabel)
         assertEquals(12, summary.memberCount)

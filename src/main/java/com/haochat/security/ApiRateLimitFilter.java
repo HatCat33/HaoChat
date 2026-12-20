@@ -112,11 +112,17 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
     private Rule rule(HttpServletRequest request) {
         String method = request.getMethod();
         String path = request.getRequestURI();
+        if ("POST".equals(method) && path.matches("/api/v[12]/groups/[^/]+/polls"))
+            return new Rule("group-poll-create", 20, 60);
         if ("POST".equals(method) && path.equals("/api/v1/identity/bootstrap")) return new Rule("bootstrap", 3, 300);
         if ("POST".equals(method) && path.equals("/api/v1/identity/login")) return new Rule("login", 10, 60);
         if ("POST".equals(method) && path.equals("/api/v1/identity/refresh")) return new Rule("refresh", 30, 60);
         if ("POST".equals(method) && path.startsWith("/api/v1/identity/device-challenges"))
             return new Rule("device-challenge", 8, 60);
+        if ("POST".equals(method) && path.startsWith("/api/v1/identity/verification-logins"))
+            return new Rule("verification-login", 6, 60);
+        if ("POST".equals(method) && path.matches("/api/v1/identity/invitations/[^/]+/accept"))
+            return new Rule("invitation-accept", 6, 60);
         if ("POST".equals(method) && (path.equals("/api/v1/files") || path.matches("/api/v1/files/[^/]+/versions")))
             return new Rule("file-upload", 20, 60);
         if ("GET".equals(method) && path.contains("/search")) return new Rule("search", 60, 60);
@@ -124,6 +130,9 @@ public class ApiRateLimitFilter extends OncePerRequestFilter {
             return new Rule("report-export", 10, 60);
         if ("POST".equals(method) && path.equals("/api/v1/admin/operations/risk-alerts/scan"))
             return new Rule("risk-scan", 6, 60);
+        if ("GET".equals(method) && (path.equals("/api/v1/admin/platform/mobile-summary")
+                || path.equals("/api/v1/admin/operations/mobile-summary")))
+            return new Rule("mobile-admin-summary", 30, 60);
         return null;
     }
 

@@ -1,0 +1,10 @@
+services:
+  app:
+    environment:
+      HAOCHAT_DEVICE_CODE_WEBHOOK_URL: ${HAOCHAT_DEVICE_CODE_WEBHOOK_URL:?set the verified device delivery endpoint}
+      HAOCHAT_DEVICE_CODE_WEBHOOK_TOKEN_FILE: /run/secrets/device_code_webhook_token
+    secrets:
+      - device_code_webhook_token
+secrets:
+  device_code_webhook_token:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/device_code_webhook_token

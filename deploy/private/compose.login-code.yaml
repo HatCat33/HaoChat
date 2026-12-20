@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      HAOCHAT_PHONE_CODE_WEBHOOK_URL: ${HAOCHAT_PHONE_CODE_WEBHOOK_URL:-}
+      HAOCHAT_EMAIL_CODE_WEBHOOK_URL: ${HAOCHAT_EMAIL_CODE_WEBHOOK_URL:-}
+      HAOCHAT_VERIFICATION_WEBHOOK_TOKEN_FILE: /run/secrets/verification_webhook_token
+    secrets:
+      - verification_webhook_token
+secrets:
+  verification_webhook_token:
+    file: ${HAOCHAT_SECRETS_DIR:?set an external secrets directory}/verification_webhook_token

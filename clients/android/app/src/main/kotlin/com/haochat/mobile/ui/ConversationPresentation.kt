@@ -4,7 +4,6 @@ import com.haochat.mobile.ConversationFilter
 import com.haochat.mobile.model.Conversation
 import com.haochat.mobile.model.GroupConversation
 import java.time.Instant
-import java.time.OffsetDateTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -19,6 +18,9 @@ data class ConversationListItem(
     val muted: Boolean,
     val group: Boolean,
     val memberCount: Int? = null,
+    val memberType: String = "INTERNAL",
+    val externalOrganization: String? = null,
+    val blocked: Boolean = false,
 )
 
 data class ConversationEmptyState(val title: String, val description: String)
@@ -32,14 +34,28 @@ data class ConversationSearchScope(val title: String, val description: String)
 data class ConversationTag(val text: String, val emphasized: Boolean = false)
 data class ConversationActionPresentation(val id: String, val label: String)
 
+/** Never hide a matching search result or silently collapse a filtered list. */
+internal fun canFoldPinned(filter: ConversationFilter, query: String, pinned: Int) =
+    filter == ConversationFilter.ALL && query.isBlank() && pinned > 1
+
+internal fun pinnedSummary(items: List<ConversationListItem>): String {
+    val count = items.count { it.pinned }
+    val unread = items.count { it.pinned && it.unreadCount > 0 }
+    return "置顶会话 · $count" + if (unread > 0) " · $unread 个未读" else ""
+}
+
 fun conversationActionPresentations(item: ConversationListItem): List<ConversationActionPresentation> = listOf(
     ConversationActionPresentation("PIN", if (item.pinned) "取消置顶" else "置顶会话"),
     ConversationActionPresentation("MUTE", if (item.muted) "开启通知" else "消息免打扰"),
 )
 
 fun conversationActionSummary(item: ConversationListItem): String = buildList {
-    add(if (item.group) "内部群" else "企业单聊")
-    item.unreadCount.takeIf { it > 0 }?.let { add("${it.coerceAtMost(99)} 条未读") }
+    add(if (item.group) "内部群" else when (item.memberType) {
+        "EXTERNAL" -> "外部单聊"
+        "VISITOR" -> "访客单聊"
+        else -> "企业单聊"
+    })
+    item.unreadCount.takeIf { it > 0 }?.let { add("$it 条未读") }
     if (item.pinned) add("已置顶")
     if (item.muted) add("已免打扰")
 }.joinToString(" · ")
@@ -66,6 +82,9 @@ internal fun filterLabel(filter: ConversationFilter): String = when (filter) {
 
 fun conversationTags(item: ConversationListItem): List<ConversationTag> = buildList {
     if (item.group) add(ConversationTag("内部群", emphasized = true))
+    if (!item.group && item.memberType == "EXTERNAL") add(ConversationTag("外部", emphasized = true))
+    if (!item.group && item.memberType == "VISITOR") add(ConversationTag("访客", emphasized = true))
+    if (item.blocked) add(ConversationTag("已拉黑", emphasized = true))
     if (item.preview.startsWith("草稿：")) add(ConversationTag("草稿", emphasized = true))
     if (item.pinned) add(ConversationTag("置顶"))
     if (item.muted) add(ConversationTag("免打扰"))
@@ -74,7 +93,7 @@ fun conversationTags(item: ConversationListItem): List<ConversationTag> = buildL
 fun conversationSearchScope(query: String): ConversationSearchScope = if (query.isBlank()) {
     ConversationSearchScope("筛选当前会话", "输入会话名称或最近消息；聊天记录与收藏请使用企业信息查找")
 } else {
-    ConversationSearchScope("当前会话筛选", "只匹配已加载会话名称和最近一条消息")
+    ConversationSearchScope("当前会话筛选", "仅筛选本机会话名、草稿和最近一条消息")
 }
 
 fun conversationInboxSummary(
@@ -119,7 +138,12 @@ fun buildConversationList(
     filter: ConversationFilter,
     query: String,
 ): List<ConversationListItem> {
-    val directs = conversations.map {
+    val keyword = query.trim()
+    fun matches(title: String, draft: String, latest: String?) =
+        keyword.isEmpty() || title.contains(keyword, true) || draft.contains(keyword, true) ||
+            latest?.contains(keyword, true) == true
+
+    val directs = conversations.filter { matches(it.title, it.draft, it.latestContent) }.map {
         ConversationListItem(
             id = it.id,
             title = it.title,
@@ -130,9 +154,12 @@ fun buildConversationList(
             pinned = it.pinned,
             muted = it.muted,
             group = false,
+            memberType = it.peerMemberType,
+            externalOrganization = it.peerExternalOrganization,
+            blocked = it.peerBlocked,
         )
     }
-    val groupItems = groups.map {
+    val groupItems = groups.filter { matches(it.title, it.draft, it.latestContent) }.map {
         ConversationListItem(
             id = it.id,
             title = it.title,
@@ -146,26 +173,12 @@ fun buildConversationList(
             memberCount = it.memberCount,
         )
     }
-    val normalizedQuery = query.trim()
     return (directs + groupItems)
         .asSequence()
-        .filter {
-            when (filter) {
-                ConversationFilter.ALL -> true
-                ConversationFilter.PINNED -> it.pinned
-                ConversationFilter.UNREAD -> it.unreadCount > 0
-                ConversationFilter.DIRECT -> !it.group
-                ConversationFilter.GROUP -> it.group
-            }
-        }
-        .filter {
-            normalizedQuery.isEmpty() ||
-                it.title.contains(normalizedQuery, ignoreCase = true) ||
-                it.preview.contains(normalizedQuery, ignoreCase = true)
-        }
+        .filter { it.belongsTo(filter) }
         .sortedWith(
             compareByDescending<ConversationListItem> { it.pinned }
-                .thenByDescending { parseInstant(it.latestCreatedAt) ?: Instant.EPOCH }
+                .thenByDescending { parseEventInstant(it.latestCreatedAt) ?: Instant.EPOCH }
                 .thenByDescending { it.lastSequence }
                 .thenBy { it.title },
         )
@@ -179,7 +192,7 @@ fun formatConversationTime(
     raw: String?,
     now: ZonedDateTime = ZonedDateTime.now(),
 ): String {
-    val instant = parseInstant(raw) ?: return ""
+    val instant = parseEventInstant(raw) ?: return ""
     val value = instant.atZone(now.zone)
     return when {
         value.toLocalDate() == now.toLocalDate() -> value.format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -194,10 +207,4 @@ internal fun conversationUnreadBadge(unreadCount: Long, muted: Boolean): String?
     muted -> "•"
     unreadCount > 99 -> "99+"
     else -> unreadCount.toString()
-}
-
-private fun parseInstant(raw: String?): Instant? = raw?.takeIf(String::isNotBlank)?.let { value ->
-    runCatching { Instant.parse(value) }.getOrElse {
-        runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
-    }
 }

@@ -48,14 +48,16 @@ public class DirectMessagingController {
 
     @GetMapping("/favorites")
     List<DirectMessagingService.Favorite> favorites(@RequestParam(defaultValue = "100") int limit,
+            @RequestParam(required = false) UUID conversationId,
             HttpServletRequest request) {
-        return messagingService.favorites(principal(request), limit);
+        return messagingService.favorites(principal(request), limit, conversationId);
     }
 
     @GetMapping("/search")
     List<DirectMessagingService.SearchHit> search(@RequestParam @NotBlank @Size(max = 100) String query,
+            @RequestParam(required = false) UUID conversationId,
             @RequestParam(defaultValue = "50") int limit, HttpServletRequest request) {
-        return messagingService.search(principal(request), query, limit);
+        return messagingService.search(principal(request), query, limit, conversationId);
     }
 
     @PostMapping("/conversations")
@@ -73,12 +75,18 @@ public class DirectMessagingController {
         return messagingService.messages(principal(request), conversationId, afterSequence, limit);
     }
 
+    @GetMapping("/conversations/{conversationId}/messages/{messageId}/context")
+    List<DirectMessagingService.Message> context(@PathVariable UUID conversationId,
+            @PathVariable UUID messageId, HttpServletRequest request) {
+        return messagingService.messageContext(principal(request), conversationId, messageId);
+    }
+
     @PostMapping("/conversations/{conversationId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     DirectMessagingService.Message send(@PathVariable UUID conversationId,
             @Valid @RequestBody SendMessageRequest body, HttpServletRequest request) {
         return messagingService.send(principal(request), conversationId, body.clientMessageId(), body.content(),
-                body.replyToMessageId(), body.important(), requestId(request));
+                body.replyToMessageId(), body.important(), body.deliveryReason(), requestId(request));
     }
 
     @PostMapping("/conversations/{conversationId}/file-messages")
@@ -87,6 +95,20 @@ public class DirectMessagingController {
             @Valid @RequestBody SendFileMessageRequest body, HttpServletRequest request) {
         return messagingService.sendFile(principal(request), conversationId, body.clientMessageId(), body.fileId(),
                 requestId(request));
+    }
+
+    @PostMapping("/conversations/{conversationId}/voice-messages")
+    @ResponseStatus(HttpStatus.CREATED)
+    DirectMessagingService.Message sendVoice(@PathVariable UUID conversationId,
+            @Valid @RequestBody SendVoiceMessageRequest body, HttpServletRequest request) {
+        return messagingService.sendVoice(principal(request), conversationId, body.clientMessageId(), body.fileId(),
+                body.durationSeconds(), requestId(request));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/heard")
+    DirectMessagingService.VoiceHeardReceipt markVoiceHeard(@PathVariable UUID conversationId,
+            @PathVariable UUID messageId, HttpServletRequest request) {
+        return messagingService.markVoiceHeard(principal(request), conversationId, messageId, requestId(request));
     }
 
     @PostMapping("/conversations/{conversationId}/read")
@@ -156,6 +178,8 @@ public class DirectMessagingController {
         private String content;
         private UUID replyToMessageId;
         private boolean important;
+        @Size(max = 200)
+        private String deliveryReason;
 
         public SendMessageRequest() { }
         public UUID clientMessageId() { return clientMessageId; }
@@ -166,9 +190,13 @@ public class DirectMessagingController {
         public void setReplyToMessageId(UUID replyToMessageId) { this.replyToMessageId = replyToMessageId; }
         public boolean important() { return important; }
         public void setImportant(boolean important) { this.important = important; }
+        public String deliveryReason() { return deliveryReason; }
+        public void setDeliveryReason(String deliveryReason) { this.deliveryReason = deliveryReason; }
     }
     public record EditMessageRequest(@NotBlank @Size(max = 4000) String content) { }
     public record SendFileMessageRequest(@NotNull UUID clientMessageId, @NotNull UUID fileId) { }
+    public record SendVoiceMessageRequest(@NotNull UUID clientMessageId, @NotNull UUID fileId,
+            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(60) int durationSeconds) { }
     public record ReadRequest(@PositiveOrZero long sequence) { }
     public record PreferenceRequest(boolean pinned, boolean muted,
             @NotNull @Size(max = 4000) String draft) { }

@@ -43,6 +43,12 @@ $allowedPermissions = @(
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.RECEIVE_BOOT_COMPLETED',
     'android.permission.FOREGROUND_SERVICE',
+    # HC-ANDROID-MEDIA-PERM-001. Voice notes and calls; camera is optional hardware.
+    'android.permission.RECORD_AUDIO',
+    'android.permission.CAMERA',
+    'android.permission.MODIFY_AUDIO_SETTINGS',
+    'android.permission.BLUETOOTH',
+    'android.permission.BLUETOOTH_CONNECT',
     'com.haochat.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 )
 $allowedExported = @{
@@ -92,10 +98,16 @@ function Test-Manifest {
         Add-Violation $Variant 'TARGET_SDK_MISMATCH' ([string]$manifest.'uses-sdk'.targetSdkVersion) 'Expected targetSdk 35.'
     }
 
-    $manifestPermissions = @($manifest.'uses-permission')
+    $manifestPermissions = @($manifest.SelectNodes("./uses-permission | ./uses-permission-sdk-23 | ./uses-permission-sdk-m"))
     foreach ($permission in $manifestPermissions) {
         $name = [string]$permission.name
-        $allowed = $allowedPermissions -contains $name
+        $allowed = $allowedPermissions -ccontains $name
+        if ($permission.LocalName -ne 'uses-permission') {
+            Add-Violation $Variant 'UNAPPROVED_PERMISSION_VARIANT' $name 'Only normal uses-permission declarations were reviewed.'
+        }
+        if ($name -ceq 'android.permission.BLUETOOTH' -and [string]$permission.maxSdkVersion -cne '30') {
+            Add-Violation $Variant 'BLUETOOTH_SCOPE_INVALID' $name 'Legacy Bluetooth must end at API 30.'
+        }
         $script:permissionRows += [pscustomobject]@{ Variant = $Variant; Permission = $name; Allowed = $allowed }
         if (-not $allowed) { Add-Violation $Variant 'UNAPPROVED_PERMISSION' $name 'Permission is not in the reviewed allowlist.' }
     }
@@ -104,6 +116,15 @@ function Test-Manifest {
         if ($count -ne 1) { Add-Violation $Variant 'REQUIRED_PERMISSION_COUNT_INVALID' $required 'Expected exactly one reviewed baseline permission.' }
     }
 
+    $camera = @($manifest.'uses-feature' | Where-Object { [string]$_.name -ceq 'android.hardware.camera' })
+    if ($camera.Count -ne 1 -or [string]$camera[0].required -cne 'false') {
+        Add-Violation $Variant 'CAMERA_NOT_OPTIONAL' 'android.hardware.camera' 'Chat must remain installable without a camera.'
+    }
+    foreach ($feature in $manifest.'uses-feature') {
+        if ([string]$feature.name -like 'android.hardware.camera.*' -and [string]$feature.required -cne 'false') {
+            Add-Violation $Variant 'CAMERA_NOT_OPTIONAL' ([string]$feature.name) 'No mandatory camera features.'
+        }
+    }
     $signaturePermission = @($manifest.permission | Where-Object {
         [string]$_.name -eq 'com.haochat.mobile.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION' -and
         [string]$_.protectionLevel -eq 'signature'

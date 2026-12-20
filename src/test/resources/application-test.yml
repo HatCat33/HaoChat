@@ -3,6 +3,12 @@ spring:
     redis:
       repositories:
         enabled: false
+management:
+  endpoint:
+    health:
+      # Integration tests intentionally disable the Redis contributor when no Redis container is declared.
+      # Production keeps the default strict group membership validation from application.yml.
+      validate-group-membership: false
 haochat:
   realtime:
     enabled: false

@@ -15,6 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.annotation.RequiresPermission
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.haochat.mobile.FieldLocationRequest
+import com.haochat.mobile.validateAttendanceClock
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +49,7 @@ internal fun locationRequestStrategy(apiLevel: Int): LocationRequestStrategy =
 
 @Composable
 internal fun AttendanceClockDialog(
+    available: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (AttendanceClockInput) -> Unit,
     onError: (String) -> Unit,
@@ -59,28 +65,72 @@ internal fun AttendanceClockDialog(
     var location by remember { mutableStateOf<Location?>(null) }
     var locating by remember { mutableStateOf(false) }
 
-    fun locate() {
-        locating = true
-        scope.launch {
-            val result = currentLocation(context)
-            locating = false
-            if (result == null) onError("无法获取当前位置，请检查系统定位开关后重试") else location = result
+    val requests = remember { FieldLocationRequest() }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var permissionTicket by remember { mutableStateOf<Long?>(null) }
+
+    fun clearLocation() {
+        requests.cancel()
+        job?.cancel()
+        job = null
+        permissionTicket = null
+        locating = false
+        location = null
+    }
+
+    DisposableEffect(Unit) { onDispose { clearLocation() } }
+    LaunchedEffect(available) { if (!available) clearLocation() }
+
+    fun consent(value: Boolean) {
+        privacy = value
+        if (!value) clearLocation()
+    }
+
+    fun locate(ticket: Long) {
+        if (!requests.current(ticket, method, privacy)) return
+        job = scope.launch {
+            try {
+                val result = currentLocation(context)
+                if (!requests.current(ticket, method, privacy)) return@launch
+                if (result == null) onError("无法获取当前位置，请检查系统定位开关后重试") else location = result
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (requests.current(ticket, method, privacy)) onError("定位暂不可用，请稍后重试")
+            } finally {
+                if (requests.current(ticket, method, privacy)) {
+                    requests.cancel()
+                    locating = false
+                }
+            }
         }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
+        val ticket = permissionTicket ?: return@rememberLauncherForActivityResult
+        permissionTicket = null
+        if (!requests.current(ticket, method, privacy)) return@rememberLauncherForActivityResult
         if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) locate()
-        else onError("外勤打卡需要你主动授权一次性定位")
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) locate(ticket)
+        else {
+            clearLocation()
+            onError("外勤打卡需要你主动授权一次性定位")
+        }
+    }
+    val input = AttendanceClockInput(clockType, method, wifi.trim().takeIf { method == "WIFI" },
+        location?.latitude.takeIf { method == "FIELD" }, location?.longitude.takeIf { method == "FIELD" },
+        locationLabel.trim().takeIf { method == "FIELD" }, note.trim(), method == "FIELD" && privacy)
+    val issue = if (!available) "考勤数据暂不可用，请稍后刷新" else with(input) {
+        validateAttendanceClock(clockType, method, wifiIdentifier, latitude, longitude, locationLabel, privacyAcknowledged)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("考勤打卡") },
         text = {
-            Column(Modifier.heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("打卡类型")
                 Row {
                     listOf("IN" to "上班", "OUT" to "下班").forEach { option ->
@@ -92,8 +142,12 @@ internal fun AttendanceClockDialog(
                 Row {
                     listOf("WIFI" to "企业 Wi-Fi", "FIELD" to "外勤定位").forEach { option ->
                         FilterChip(method == option.first, {
-                            method = option.first
-                            location = null
+                            if (method != option.first) {
+                                consent(false)
+                                method = option.first
+                                locationLabel = ""
+                                wifi = ""
+                            }
                         }, { Text(option.second) }, modifier = Modifier.padding(end = 8.dp))
                     }
                 }
@@ -102,19 +156,30 @@ internal fun AttendanceClockDialog(
                         label = { Text("企业 Wi-Fi 标识") },
                         supportingText = { Text("由企业提供；应用不会在后台扫描 Wi-Fi") }, singleLine = true)
                 } else {
-                    Row(Modifier.fillMaxWidth().clickable { privacy = !privacy }) {
-                        Checkbox(privacy, { privacy = it })
+                    Row(Modifier.fillMaxWidth().clickable { consent(!privacy) }) {
+                        Checkbox(privacy, ::consent)
                         Text("我已了解：仅在本次打卡获取位置，并按企业考勤规则保存经纬度和地点说明。",
                             modifier = Modifier.padding(top = 10.dp))
                     }
                     OutlinedButton({
-                        if (!privacy) onError("请先确认一次性定位用途和保存范围")
-                        else if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                            context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) locate()
-                        else permissionLauncher.launch(arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ))
-                    }, enabled = !locating, modifier = Modifier.fillMaxWidth()) {
+                        val ticket = requests.begin(method, privacy) ?: return@OutlinedButton
+                        locating = true
+                        location = null
+                        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                            context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                            locate(ticket)
+                        } else {
+                            permissionTicket = ticket
+                            try {
+                                permissionLauncher.launch(arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ))
+                            } catch (_: Exception) {
+                                clearLocation()
+                                onError("无法请求位置权限，请检查系统设置")
+                            }
+                        }
+                    }, enabled = !locating && privacy && available, modifier = Modifier.fillMaxWidth()) {
                         Text(if (locating) "正在获取位置…" else if (location == null) "获取当前位置" else "重新获取位置")
                     }
                     location?.let { Text("位置已获取：%.6f, %.6f".format(it.latitude, it.longitude)) }
@@ -126,14 +191,10 @@ internal fun AttendanceClockDialog(
             }
         },
         confirmButton = {
-            Button({
-                onSubmit(AttendanceClockInput(
-                    clockType, method, wifi.trim().takeIf { method == "WIFI" },
-                    location?.latitude.takeIf { method == "FIELD" },
-                    location?.longitude.takeIf { method == "FIELD" },
-                    locationLabel.trim().takeIf { method == "FIELD" }, note.trim(), privacy,
-                ))
-            }) { Text("确认打卡") }
+            Column {
+                issue?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                Button({ onSubmit(input) }, enabled = issue == null && !locating) { Text("确认打卡") }
+            }
         },
         dismissButton = { TextButton(onDismiss) { Text("取消") } },
     )

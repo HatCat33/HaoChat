@@ -155,7 +155,7 @@ docker compose ps
 
 ```powershell
 java -Xms256m -Xmx1g -XX:MaxMetaspaceSize=384m `
-  -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=target/user-review `
+  '-XX:ErrorFile=F:\HaoChat-LocalData\user-review\hs_err_pid%p.log' `
   -jar target/haochat-server-0.1.0-SNAPSHOT.jar
 ```
 
@@ -232,26 +232,35 @@ PostgreSQL 和 Redis 应显示 `healthy`。
 
 ## 七 日志在哪里
 
-使用一键启动脚本时：
+使用一键启动脚本时，运行日志与本次测试证据外置。进程标记和演示账号的读取位置保持兼容，不迁移旧文件。手动运行时请先创建日志目录，仅限本机本人访问；不要将诊断文件或包含身份信息的测试报告上传仓库。正常审核默认不生成可能包含凭据的堆转储。
 
 | 内容 | 位置 |
 |---|---|
-| 应用普通日志 | `F:\HaoChat\target\user-review\haochat.out.log` |
-| 应用错误日志 | `F:\HaoChat\target\user-review\haochat.err.log` |
-| 测试报告 | `F:\HaoChat\target\surefire-reports` |
+| 应用普通日志 | `F:\HaoChat-LocalData\user-review\haochat.out.log` |
+| 应用错误日志 | `F:\HaoChat-LocalData\user-review\haochat.err.log` |
+| 审核脚本测试报告与覆盖率 | `F:\HaoChat-LocalData\user-review\<时间戳>\surefire`、`jacoco.exec`、`coverage` |
 | 当前应用进程 ID | `F:\HaoChat\target\user-review\haochat.pid` |
 | 当前应用端口 | `F:\HaoChat\target\user-review\haochat.port` |
+
+仅开发自测时使用下列方式，不会制作 JAR 或启动审核环境。每次选独立目录；不传参数的 Maven 命令仍沿用默认 `target`，供原 CI 使用。
+
+```powershell
+$evidence = Join-Path 'F:\HaoChat-LocalData\test-results' (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
+New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+.\mvnw.cmd -B "-Dsurefire.reportsDirectory=$evidence\surefire" "-Djacoco.destFile=$evidence\jacoco.exec" test *> "$evidence\maven.log"
+if ($LASTEXITCODE -ne 0) { throw "测试未通过：$evidence\maven.log" }
+```
 
 查看最后 100 行普通日志：
 
 ```powershell
-Get-Content F:\HaoChat\target\user-review\haochat.out.log -Tail 100
+Get-Content F:\HaoChat-LocalData\user-review\haochat.out.log -Tail 100
 ```
 
 查看最后 100 行错误日志：
 
 ```powershell
-Get-Content F:\HaoChat\target\user-review\haochat.err.log -Tail 100
+Get-Content F:\HaoChat-LocalData\user-review\haochat.err.log -Tail 100
 ```
 
 ## 八 常见问题

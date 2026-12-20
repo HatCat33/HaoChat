@@ -49,7 +49,7 @@ public class JdbcNotificationRepository implements NotificationRepository {
                         rs.getString("actor_display_name"), rs.getString("resource_type"),
                         rs.getObject("resource_id", UUID.class), previewEnabled ? rs.getString("body_preview") : null,
                         rs.getTimestamp("read_at") == null ? null : rs.getTimestamp("read_at").toInstant(),
-                        rs.getTimestamp("created_at").toInstant()), tenantId, userId, unreadOnly, limit);
+                        rs.getTimestamp("created_at").toInstant(), null), tenantId, userId, unreadOnly, limit);
     }
 
     @Override

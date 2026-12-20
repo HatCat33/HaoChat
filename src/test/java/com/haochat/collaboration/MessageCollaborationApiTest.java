@@ -75,20 +75,58 @@ class MessageCollaborationApiTest {
         mockMvc.perform(put("/api/v1/message-policy").header("Authorization", bearer(accounts.memberToken()))
                         .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("recallMinutes", 5,
                                 "editEnabled", true, "editMinutes", 15, "retentionDays", 30,
-                                "notificationPreviewEnabled", false))))
+                                "notificationPreviewEnabled", false, "sensitiveScreenCaptureBlocked", true,
+                                "dynamicWatermarkEnabled", true, "confirmation", "CONFIRM_PRIVACY_POLICY"))))
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/message-policy")
                         .header("Authorization", bearer(accounts.memberToken())))
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/message-policy")
                         .header("Authorization", bearer(accounts.adminToken())))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.retentionDays").value(365));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.retentionDays").value(365))
+                .andExpect(jsonPath("$.sensitiveScreenCaptureBlocked").value(true))
+                .andExpect(jsonPath("$.dynamicWatermarkEnabled").value(true));
+        mockMvc.perform(put("/api/v1/message-policy").header("Authorization", bearer(accounts.adminToken()))
+                        .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("recallMinutes", 5,
+                                "editEnabled", true, "editMinutes", 15, "retentionDays", 365,
+                                "notificationPreviewEnabled", true, "sensitiveScreenCaptureBlocked", false,
+                                "dynamicWatermarkEnabled", true, "confirmation", "WRONG"))))
+                .andExpect(status().isBadRequest());
         mockMvc.perform(post("/api/v1/message-policy/retention-runs")
                         .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"confirmation\":\"WRONG\"}"))
                 .andExpect(status().isBadRequest());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE event_type = 'MESSAGE_POLICY_UPDATED'",
                 Integer.class)).isZero();
+    }
+
+    @Test
+    void mergedForwardPreservesServerOrderAndStillRejectsInvisibleSources() throws Exception {
+        Accounts accounts = accounts();
+        String source = open(accounts.adminToken(), accounts.memberId());
+        String target = open(accounts.adminToken(), accounts.otherId());
+        String first = send(accounts.adminToken(), source, "第一条");
+        String second = send(accounts.adminToken(), source, "第二条");
+        Map<String, Object> merged = Map.of(
+                "sourceType", "DIRECT", "sourceConversationId", source,
+                "messageIds", java.util.List.of(first, second), "targetType", "DIRECT",
+                "targetConversationId", target, "clientMessageId", UUID.randomUUID(), "mode", "MERGED");
+
+        mockMvc.perform(post("/api/v1/message-forwards").header("Authorization", bearer(accounts.memberToken()))
+                        .contentType(MediaType.APPLICATION_JSON).content(json(merged)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/v1/message-forwards").header("Authorization", bearer(accounts.adminToken()))
+                        .contentType(MediaType.APPLICATION_JSON).content(json(merged)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.sourceCount").value(2))
+                .andExpect(jsonPath("$.mode").value("MERGED"));
+        mockMvc.perform(get("/api/v1/messaging/conversations/{id}/messages", target)
+                        .header("Authorization", bearer(accounts.otherToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].content").value(org.hamcrest.Matchers.containsString("第一条")))
+                .andExpect(jsonPath("$[0].content").value(org.hamcrest.Matchers.containsString("第二条")));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE event_type = 'MESSAGE_FORWARDED' "
+                + "AND metadata->>'mode' = 'MERGED' AND (metadata->>'sourceCount')::int = 2", Integer.class))
+                .isEqualTo(1);
     }
 
     @Test
@@ -128,6 +166,13 @@ class MessageCollaborationApiTest {
     private String open(String token, UUID peer) throws Exception {
         String body = mockMvc.perform(post("/api/v1/messaging/conversations").header("Authorization", bearer(token))
                 .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("peerUserId", peer))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(body).get("id").asText();
+    }
+    private String send(String token, String conversationId, String content) throws Exception {
+        String body = mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                .header("Authorization", bearer(token)).contentType(MediaType.APPLICATION_JSON)
+                .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", content))))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         return objectMapper.readTree(body).get("id").asText();
     }

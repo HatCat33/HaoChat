@@ -1,0 +1,62 @@
+contract: haochat.open-platform.events
+version: v1
+compatibility: Additive fields may be added within v1; consumers must ignore unknown fields. Breaking changes require v2.
+envelope:
+  required: [eventId, eventType, eventVersion, tenantId, occurredAt, correlationId, idempotencyKey, payload]
+  properties:
+    eventId: {type: uuid, description: Unique per original delivery or manual replay}
+    eventType: {type: string, allowlist: [message.bot.created, application.status.changed, bot.installation.changed]}
+    eventVersion: {type: string, const: v1}
+    tenantId: {type: uuid, description: Owning tenant; never cross-tenant}
+    occurredAt: {type: RFC3339 timestamp}
+    correlationId: {type: string, maxLength: 128}
+    idempotencyKey: {type: string, maxLength: 160, description: Receiver deduplication key}
+    replayOf: {type: uuid, optional: true, description: Original dead-letter delivery id}
+    payload: {type: object, description: Allowlisted metadata only; never message/file bodies or credentials}
+delivery:
+  method: POST
+  endpointPolicy:
+    scheme: https
+    redirects: denied
+    dnsResolution: Repeated before every attempt
+    deniedAddresses: [loopback, link-local, private/site-local, carrier-grade NAT, multicast, unspecified, documentation/reserved]
+  headers:
+    X-HaoChat-Signature-Version: {const: v1}
+    X-HaoChat-Timestamp: {type: unix-seconds}
+    X-HaoChat-Nonce: {type: base64url, singleUseWithinTolerance: true}
+    X-HaoChat-Signature: {type: string, format: 'v1=<lowercase hex HMAC-SHA256>'}
+    Idempotency-Key: {source: envelope.idempotencyKey}
+    X-Request-Id: {type: uuid}
+  canonicalSignatureBytes: 'UTF8(timestamp + "." + nonce + ".") || raw_request_body'
+  verification:
+    constantTimeCompare: true
+    recommendedTimestampToleranceSeconds: 300
+    rejectExpiredTimestamp: true
+    rejectNonceReplay: true
+  timeout:
+    productionMaximumSeconds: 10
+  success: Any HTTP 2xx response; redirects and all other status codes are failures.
+  retry:
+    strategy: bounded exponential backoff
+    maximumAttemptsRange: [1, 10]
+    deadLetterAfterMaximum: true
+    manualReplay: Requires tenant admin, active subscription, fresh SSRF check and new event/idempotency identifiers.
+redaction:
+  forbiddenInLogsAuditAndAttempts:
+    - application client secret
+    - webhook signing secret
+    - access token or Authorization header
+    - X-HaoChat-Signature header
+    - message or file body
+    - full receiver response body
+events:
+  message.bot.created:
+    version: v1
+    payloadRequired: [messageId, targetType, targetId, botUserId, senderType]
+    payloadForbidden: [content, fileBody, storageUrl]
+  application.status.changed:
+    version: v1
+    payloadRequired: [applicationId, status]
+  bot.installation.changed:
+    version: v1
+    payloadRequired: [installationId, targetType, targetId, status]

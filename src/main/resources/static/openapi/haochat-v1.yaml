@@ -15,7 +15,383 @@ tags:
   - name: Approvals
   - name: Attendance
   - name: Governance
+  - name: Organization
+  - name: Notifications
+  - name: Collaboration
+  - name: RTC
+  - name: Documents
+  - name: OpenPlatform
 paths:
+  /rtc/calls:
+    post:
+      tags: [RTC]
+      summary: 创建一对一语音呼叫
+      description: 需要可信设备、同租户单聊成员、未拉黑、对端在线和企业 RTC 已启用；幂等键重复返回原呼叫。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcCreateCallRequest'}}}}
+      responses:
+        '201': {description: 呼叫已创建, content: {application/json: {schema: {$ref: '#/components/schemas/RtcCall'}}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: 对端离线、忙线或状态冲突}
+    get:
+      tags: [RTC]
+      summary: 查询本人通话记录
+      responses: {'200': {description: 租户隔离且仅含本人参与的通话记录}}
+  /rtc/calls/{callId}:
+    get:
+      tags: [RTC]
+      summary: 查询参与的通话
+      parameters: [{name: callId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 当前呼叫状态, content: {application/json: {schema: {$ref: '#/components/schemas/RtcCall'}}}}, '404': {description: 不可见或不存在}}
+  /rtc/calls/{callId}/{command}:
+    post:
+      tags: [RTC]
+      summary: 执行版本化呼叫命令
+      description: command 仅允许 ring、accept、reject、cancel、connected、disconnect、reconnect、hangup、expire；服务端验证角色、设备、状态和期望版本。
+      parameters:
+        - {name: callId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: command, in: path, required: true, schema: {type: string}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcCommandRequest'}}}}
+      responses: {'200': {description: 更新后的呼叫}, '409': {description: RTC_VERSION_CONFLICT、RTC_STATE_CONFLICT 或 RTC_ANSWERED_ELSEWHERE}}
+  /rtc/calls/{callId}/signals:
+    post:
+      tags: [RTC]
+      summary: 发送 rtc.signaling.v1 SDP/ICE 信令
+      description: 最大 64 KiB、最长有效 120 秒；内容不写入通用审计或日志。
+      parameters: [{name: callId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 已持久化并通过可靠实时通道投递}, '410': {description: RTC_SIGNAL_EXPIRED}}
+  /rtc/calls/{callId}/media-session:
+    post:
+      tags: [RTC]
+      summary: 签发短期 WebRTC ICE 配置
+      description: 未配置 TURN/STUN 时返回 503，绝不伪装媒体已连接；长期 TURN 共享密钥不返回客户端。
+      parameters: [{name: callId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 短期 ICE 配置}, '503': {description: RTC_MEDIA_UNAVAILABLE}}
+  /rtc/calls/{callId}/quality:
+    post: {tags: [RTC], summary: 上报不含内容的通话质量样本, responses: {'200': {description: 幂等保存的质量样本}, '403': {description: 企业未启用质量遥测}}}
+  /rtc/meetings:
+    get: {tags: [RTC], summary: 查询群会议, responses: {'200': {description: 当前成员可见的会议}}}
+    post: {tags: [RTC], summary: 从群发起会议, responses: {'201': {description: 会议已创建}, '403': {description: 企业未启用会议或非群成员}}}
+  /rtc/meetings/{meetingId}:
+    get: {tags: [RTC], summary: 查询会议快照, responses: {'200': {description: 会议、角色与参与者状态}, '404': {description: 不可见}}}
+  /rtc/meetings/{meetingId}/join:
+    post: {tags: [RTC], summary: 加入或切换活动设备, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '409': {description: RTC_MEETING_LOCKED、RTC_MEETING_REMOVED、容量或版本冲突}}}
+  /rtc/meetings/{meetingId}/leave:
+    post: {tags: [RTC], summary: 离开会议, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '409': {description: 版本或状态冲突}}}
+  /rtc/meetings/{meetingId}/end:
+    post: {tags: [RTC], summary: 主持人结束会议, description: 确认词为 END_MEETING。, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingConfirmCommand'}}}}, responses: {'200': {description: 已结束}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /rtc/meetings/{meetingId}/invite:
+    post: {tags: [RTC], summary: 邀请同群成员, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingTargetCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '404': {description: 目标在当前租户或群内不可见}}}
+  /rtc/meetings/{meetingId}/govern:
+    post: {tags: [RTC], summary: 主持人治理成员, description: action 支持 MUTE、ALLOW_SPEAKING、DENY_SPEAKING、REMOVE、MAKE_CO_HOST、MAKE_HOST。, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingGovernCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /rtc/meetings/{meetingId}/lock:
+    post: {tags: [RTC], summary: 锁定或解锁会议, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingLockCommand'}}}}, responses: {'200': {description: 更新后的会议快照}}}
+  /rtc/meetings/{meetingId}/screen-share:
+    post: {tags: [RTC], summary: 启停屏幕共享控制面, description: 开启必须隐私确认；默认适配器返回 503 且不落成功状态。, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingScreenCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '503': {description: RTC_MEETING_MEDIA_UNAVAILABLE}}}
+  /rtc/meetings/{meetingId}/media-session:
+    post: {tags: [RTC], summary: 准备供应商中立会议媒体会话, description: 只接受 AUDIO 或 VIDEO；默认禁用适配器安全拒绝。, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingMediaCommand'}}}}, responses: {'200': {description: 短期媒体会话引用}, '503': {description: RTC_MEETING_MEDIA_UNAVAILABLE}}}
+  /rtc/meetings/{meetingId}/self-media:
+    put: {tags: [RTC], summary: 更新本人静音和摄像头意图, requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RtcMeetingSelfMediaCommand'}}}}, responses: {'200': {description: 更新后的会议快照}, '403': {description: 视频策略或发言权限拒绝}}}
+  /admin/enterprise/rtc/meetings/policy:
+    get: {tags: [RTC], summary: 查询企业会议策略, responses: {'200': {description: 会议、屏幕共享和录制边界}}}
+    put: {tags: [RTC], summary: 更新企业会议策略, responses: {'200': {description: 已审计更新}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /admin/enterprise/rtc/meetings/audit:
+    get: {tags: [RTC], summary: 只读查询本企业会议审计快照, description: 不含音视频、屏幕画面、SDP/ICE 或凭据。, responses: {'200': {description: 本租户会议元数据}}}
+  /documents:
+    get:
+      tags: [Documents]
+      summary: 授权文档中心查询
+      description: 使用租户隔离和有效 VIEW_METADATA 权限查询；GROUP/BUSINESS_SPACE 必须带服务端授权 scopeId，SEARCH 至少 2 个字符。
+      parameters:
+        - {name: view, in: query, schema: {type: string, enum: [RECENT, MINE, GROUP, BUSINESS_SPACE, FAVORITES, TRASH, SEARCH], default: RECENT}}
+        - {name: scopeId, in: query, schema: {type: string, format: uuid}, description: GROUP 或 BUSINESS_SPACE 的授权范围}
+        - {name: folderId, in: query, schema: {type: string, format: uuid}}
+        - {name: query, in: query, schema: {type: string, minLength: 2}, description: SEARCH 视图的服务端授权关键词}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200': {description: 去重且字段级裁剪后的文档列表, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/DocumentSummary'}}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 指定群或业务空间在当前租户/身份下不可见}
+    post:
+      tags: [Documents]
+      summary: 创建原生 HaoChat 富文本或基础表格
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentCreateRequest'}}}}
+      responses:
+        '201': {description: 文档及首个不可变版本, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentSummary'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 模板、文件夹或空间不可见}
+        '409': {description: 幂等或版本冲突}
+  /documents/{documentId}/content:
+    parameters:
+      - {name: documentId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [Documents]
+      summary: 读取当前或历史版本结构化内容
+      description: 当前版本要求 PREVIEW；显式传入 version 时另需 VERSION_READ。仅有版本列表权限不能预览正文。仅支持原生富文本/表格，ETag 来自该版持久 SHA-256，与目录/保存/恢复的同版标识一致，不包含正文片段。
+      parameters:
+        - {name: version, in: query, required: false, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 结构化内容与 ETag, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentContent'}}}}
+        '404': {description: 文档或版本不可见}
+        '409': {description: RESOURCE_CONFLICT；DOCUMENT_NATIVE_FORMAT，普通文件/外部格式须使用对应入口}
+        '500': {description: REQUEST_REJECTED；DOCUMENT_INTEGRITY_FAILED，已存正文缺失/结构错误或哈希格式无效，需隔离核对}
+  /documents/{documentId}/draft:
+    parameters:
+      - {name: documentId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [Documents]
+      summary: 恢复本人私有草稿
+      responses:
+        '200': {description: 本人草稿, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentDraft'}}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: >-
+            仅 code 为 RESOURCE_NOT_FOUND 且 message 以「DOCUMENT_DRAFT_NOT_FOUND:」开头表示已授权且无本人草稿。
+            其他 404（含隐藏文件）不得视为空草稿，客户端应停止显示内容。保持现有 HTTP 状态和错误封装。
+    put:
+      tags: [Documents]
+      summary: 在当前正式版本上保存本人私有恢复草稿
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DocumentWrite'}
+      responses:
+        '200': {description: 草稿已保存, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentDraft'}}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 文档不可见}
+        '409': {description: DOCUMENT_VERSION_CONFLICT 正式版本变更、DOCUMENT_DRAFT_CONFLICT 本人草稿变更或 DOCUMENT_COMMAND_CONFLICT 当前草稿标识复用}
+  /documents/{documentId}/save:
+    parameters:
+      - {name: documentId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [Documents]
+      summary: 自动或手动保存新版本
+      description: 必须提交基础版本；冲突时不覆盖历史和草稿，锁内重查动作授权。重放内容需 PREVIEW；已转为历史的回执另需 VERSION_READ。返回 ETag 为该版持久哈希标识，不改变 baseVersion 条件写入协议，也不新增 HTTP If-Match 支持；生成新版本作废旧文件票据。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DocumentWrite'}
+      responses:
+        '200': {description: 新版本, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentContent'}}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 文档或回执不可见}
+        '409': {description: DOCUMENT_VERSION_CONFLICT、DOCUMENT_DRAFT_CONFLICT 或 DOCUMENT_COMMAND_CONFLICT}
+  /documents/{documentId}/grants:
+    post: {tags: [Documents], summary: 按用户、角色、部门、群或业务空间授权, description: 授权人必须有可再授权的管理权限与全部所授权限；真实 OWNER 来源兼容旧 delegated 标记。expiresAt 不得超过每项有效可再授权来源和管理权限的最严上限，无期限授权要求相应无限期来源。更新使受影响用户旧票据失效，重新授权不复活旧票据。, responses: {'200': {description: 授权结果}, '403': {description: ACCESS_DENIED；权限来源不可再授权或 DOCUMENT_GRANT_EXPIRY_EXCEEDS_AUTHORITY}}}
+    delete: {tags: [Documents], summary: 撤销文档授权, responses: {'200': {description: 撤权立即生效并使旧票据失效}}}
+  /documents/{documentId}/permissions/explanation:
+    get: {tags: [Documents], summary: 查询本人权限来源解释, description: 下载被文件策略禁止时返回 allowed=false、source=FILE_POLICY；原授权行保持，策略优先于授权。, responses: {'200': {description: 允许/拒绝、来源和到期时间}}}
+  /documents/batch:
+    post:
+      tags: [Documents]
+      summary: 批量下载、移动、删除、恢复或授权
+      description: MOVE 在任何项目变更前校验目标；DOWNLOAD 返回身份绑定短时票据且不暴露存储 URL；GRANT 逐文件校验主体、租户、有效期、权限上限与委托上限。项目独立事务并保留输入去重后的顺序。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentBatchRequest'}}}}
+      responses:
+        '200': {description: 可部分成功的逐项结果, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentBatchResult'}}}}
+        '400': {description: 未知操作、MOVE 缺少 targetId 或 GRANT 缺少 grant}
+        '403': {description: MOVE 目标已识别但当前身份无写入资格}
+        '404': {description: MOVE 目标不存在、跨租户或不可见}
+  /documents/{documentId}/office-session:
+    post: {tags: [Documents], summary: 创建供应商中立外部 Office 会话, description: 默认关闭；适配器或企业策略未配置时返回 503。, responses: {'200': {description: 短期编辑会话}, '503': {description: DOCUMENT_OFFICE_UNAVAILABLE}}}
+  /documents/{documentId}/versions:
+    get: {tags: [Documents], summary: 查询不可变版本历史, responses: {'200': {description: 经 VERSION_READ 授权的版本列表}}}
+  /documents/{documentId}/versions/{version}/restore:
+    post:
+      tags: [Documents]
+      summary: 将历史内容恢复为新版本，旧版本保持不变
+      parameters:
+        - {name: documentId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: version, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idempotencyKey]
+              properties:
+                idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+                expectedVersion: {type: integer, minimum: 1, description: 打开时的当前版本，旧客户端省略时沿用原行为}
+      responses:
+        '200': {description: 新版本内容，重复操作返回首次结果, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentContent'}}}}
+        '400': {description: 请求参数无效}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 文档或历史版本不可见}
+        '409': {description: DOCUMENT_VERSION_CONFLICT 版本变更、DOCUMENT_COMMAND_CONFLICT 操作标识冲突或 DOCUMENT_NATIVE_FORMAT 格式入口不符}
+        '500': {description: REQUEST_REJECTED；DOCUMENT_INTEGRITY_FAILED，来源正文或校验信息异常，不创建新版本}
+  /documents/{documentId}/favorite:
+    put: {tags: [Documents], summary: 收藏或取消收藏, responses: {'200': {description: 更新后的文档元数据}}}
+  /documents/folders:
+    get:
+      tags: [Documents]
+      summary: 查询授权空间文件夹
+      description: PERSONAL 只返回本人创建的目录。不可见或不属于当前空间的父目录返回 404 DOCUMENT_FOLDER_NOT_FOUND，企业管理员无例外。
+      parameters:
+        - {name: spaceType, in: query, required: true, schema: {type: string, enum: [PERSONAL, GROUP, BUSINESS_SPACE]}}
+        - {name: spaceId, in: query, schema: {type: string, format: uuid}}
+        - {name: parentId, in: query, schema: {type: string, format: uuid}}
+      responses: {'200': {description: 租户和空间隔离的文件夹, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/DocumentFolder'}}}}}, '404': {description: 目标空间不可见}}
+    post:
+      tags: [Documents]
+      summary: 创建授权空间文件夹
+      description: 在个人空间新建子目录或向目录中新建文档时，目标必须为本人创建的有效目录，否则返回 404 DOCUMENT_FOLDER_NOT_FOUND。共享空间仍要求当前成员授权。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentFolderRequest'}}}}
+      responses: {'201': {description: 文件夹已创建, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentFolder'}}}}, '403': {$ref: '#/components/responses/Forbidden'}, '404': {description: 目标空间不可见}}
+  /documents/templates:
+    get: {tags: [Documents], summary: 查询本企业原生文档模板, responses: {'200': {description: 仅富文本和基础表格模板, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/DocumentTemplate'}}}}}}}
+    post:
+      tags: [Documents]
+      summary: 企业管理员创建原生文档模板
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentTemplateRequest'}}}}
+      responses:
+        '201': {description: 模板已创建, content: {application/json: {schema: {$ref: '#/components/schemas/DocumentTemplate'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /documents/{documentId}/classification:
+    put: {tags: [Documents], summary: 设置密级、水印与下载/open-with 限制, description: 同文件锁内检查 MANAGE_PERMISSIONS；修改作废既有访问票据，后续解除限制不会复活旧票据。不能撤回已经返回的内容。, responses: {'200': {description: 更新后的文档}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /documents/{documentId}/open-with:
+    post:
+      tags: [Documents]
+      summary: 签发受控 open-with 下载票据
+      description: 同一文件锁内检查当前 VIEW_METADATA、DOWNLOAD 授权与下载/open-with 策略；等待期间撤权或策略限制不能继续签票。使用 DOWNLOAD 获取正文，403/404 或旧节点不支持时客户端不得回退 PREVIEW/普通下载票据。已交给外部应用的副本无法撤回。
+      responses:
+        '200': {description: 短时 DOWNLOAD 票据，绑定用户、文件及版本}
+        '403': {description: 下载或外部应用策略拒绝}
+        '404': {description: 文件不可访问、缺少权限或端点不可用；不得降级绕过策略}
+  /documents/{documentId}/ownership-transfer:
+    post: {tags: [Documents], summary: 转移组织文档责任人, description: 文件锁内重新检查 OWNERSHIP_TRANSFER、MANAGE_PERMISSIONS 和确认词 TRANSFER_OWNERSHIP。转移作废既有文件票据，其他来源的有效授权保持独立。, responses: {'200': {description: 更新后的文档}}}
+  /documents/{documentId}/purge-preview:
+    post: {tags: [Documents], summary: 彻底删除影响预检与短时确认令牌, responses: {'200': {description: 版本数、留存/法务状态和一次性令牌}, '409': {description: DOCUMENT_PURGE_BLOCKED}}}
+  /documents/{documentId}/purge:
+    delete: {tags: [Documents], summary: 二步确认彻底删除, description: 令牌绑定租户、用户、文件、版本并在 5 分钟后过期；确认词为 PURGE_DOCUMENT。, responses: {'204': {description: 已标记 PURGED}, '403': {description: 确认令牌无效或权限不足}}}
+  /documents/{documentId}/external-shares:
+    post: {tags: [Documents], summary: 创建经审批的外部分享授权, description: 不直接投递文件或生成公开链接；有效期最长 7 天。, responses: {'200': {description: NOT_DELIVERED 授权记录}, '403': {description: 企业策略或权限拒绝}}}
+  /documents/{documentId}/external-shares/{shareId}:
+    delete: {tags: [Documents], summary: 撤销外部分享授权, description: 确认词为 REVOKE_EXTERNAL_SHARE。, responses: {'200': {description: 已撤销}}}
+  /files/policy:
+    get: {tags: [Documents], summary: 查询本企业文件与文档策略, responses: {'200': {description: 外发、水印、留存和 Office 边界}}}
+    put: {tags: [Documents], summary: 企业管理员更新文件与文档策略, description: Office 关闭时适配器强制回落 disabled。, responses: {'200': {description: 已审计更新}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /admin/enterprise/documents/audit:
+    get: {tags: [Documents], summary: 企业管理员只读查询文件/文档审计, description: 不含正文、票据、令牌或对象存储地址。, responses: {'200': {description: 本租户审计元数据}, '403': {$ref: '#/components/responses/Forbidden'}}}
+  /admin/enterprise/rtc/policy:
+    get: {tags: [RTC], summary: 查询本企业 RTC 策略, responses: {'200': {description: RTC 策略}}}
+    patch:
+      tags: [RTC]
+      summary: 企业管理员修改 RTC 开关、容量、范围和超时
+      description: 兼容既有浏览器管理端；确认词为 CONFIRM_RTC_POLICY_CHANGE。
+      responses: {'200': {description: 已更新并审计}, '403': {$ref: '#/components/responses/Forbidden'}}
+  /admin/enterprise/rtc/policy/mobile:
+    patch:
+      tags: [RTC]
+      summary: 移动企业管理员修改本租户 RTC 策略
+      description: 仅本租户 TENANT_ADMIN；必须提供 2–500 字变更原因、精确确认词 CONFIRM_RTC_POLICY_CHANGE 和最多 120 字的幂等键。相同操作者重复相同键和请求不重复更新或审计；键用于不同请求返回 409。策略启用不代表外部媒体资源 READY；不会修改平台或外部媒体配置。
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/RtcTenantPolicyUpdate'}}
+      responses:
+        '200': {description: 已更新并审计原因与影响字段}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: RTC_POLICY_IDEMPOTENCY_KEY_REUSED}
+  /admin/enterprise/rtc/audit:
+    get: {tags: [RTC], summary: 企业管理员只读查询本企业通话审计, responses: {'200': {description: 通话记录，不含 SDP/ICE/令牌}}}
+  /admin/enterprise/rtc/quality-audit:
+    get: {tags: [RTC], summary: 企业管理员只读查询无内容质量/失败样本, description: 仅包含受限网络、时延、抖动、丢包、码率、帧率、降级和失败码；不含媒体内容、SDP/ICE、令牌或完整 IP。, responses: {'200': {description: 本租户质量样本}}}
+  /identity/lifecycle/users/{userId}/transitions:
+    post:
+      tags: [Identity]
+      summary: 企业管理员变更本租户成员生命周期
+      description: 冻结、停用、恢复或终止本租户成员；必须提供原因和动作对应确认词。移动端提供幂等键，相同操作者重复相同键和请求不重复变更、撤销会话或审计；旧客户端可暂不提供幂等键以保持兼容。
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/LifecycleTransitionRequest'}}
+      responses:
+        '200': {description: 更新后的成员状态, content: {application/json: {schema: {$ref: '#/components/schemas/LifecycleUser'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 本租户成员不可见或不存在}
+        '409': {description: 幂等键复用、自操作或终态冲突}
+  /identity/login-policy/{tenantCode}:
+    get:
+      tags: [Identity]
+      security: []
+      summary: 查询企业公开登录策略
+      parameters:
+        - {name: tenantCode, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 企业启用的密码、邮箱和手机验证码登录方式}
+        '404': {description: 企业不存在或不可用}
+  /identity/verification-logins:
+    post:
+      tags: [Identity]
+      security: []
+      summary: 请求邮箱或手机验证码登录
+      description: 企业必须显式启用对应渠道；验证码只保存哈希，投递失败不会返回成功状态。
+      responses:
+        '201': {description: 验证挑战已创建}
+        '403': {description: 企业未启用该登录方式}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /identity/verification-logins/{challengeId}/verify:
+    post:
+      tags: [Identity]
+      security: []
+      summary: 校验邮箱或手机登录验证码
+      description: 验证码一次性使用、10 分钟过期、最多失败 5 次，并绑定当前 Android 设备。
+      responses:
+        '200': {description: 登录成功}
+        '409': {description: 验证码已用、过期或失败次数超限}
+  /identity/invitations/{token}:
+    get:
+      tags: [Identity]
+      security: []
+      summary: 校验企业邀请口令
+      responses:
+        '200': {description: 返回最小必要的企业和预填注册资料}
+        '409': {description: 邀请过期、撤销或次数用完}
+  /identity/invitations/{token}/accept:
+    post:
+      tags: [Identity]
+      security: []
+      summary: 接受邀请、创建成员并登录
+      description: 并发接受时锁定邀请；账号、邮箱和手机号在企业内保持唯一。
+      responses:
+        '200': {description: 成员创建并登录成功}
+        '409': {description: 邀请不可用或账号资料冲突}
+  /identity/admin/login-policy:
+    get:
+      tags: [Identity]
+      summary: 企业管理员查询登录策略
+      responses:
+        '200': {description: 当前策略}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    patch:
+      tags: [Identity]
+      summary: 企业管理员更新登录和注册策略
+      description: 至少保留一种登录方式，变更写入审计。
+      responses:
+        '200': {description: 更新后的策略}
+        '400': {$ref: '#/components/responses/BadRequest'}
+  /identity/admin/invitations:
+    get:
+      tags: [Identity]
+      summary: 查询当前企业邀请
+      responses:
+        '200': {description: 不包含历史明文口令的邀请列表}
+    post:
+      tags: [Identity]
+      summary: 创建受控企业邀请
+      description: 明文邀请口令仅在创建响应返回一次；可配置有效期和使用次数。
+      responses:
+        '201': {description: 邀请已创建}
   /identity/login:
     post:
       tags: [Identity]
@@ -41,6 +417,56 @@ paths:
       responses:
         '200': {description: 当前身份}
         '401': {$ref: '#/components/responses/Unauthorized'}
+  /messaging/favorites:
+    get:
+      tags: [Messaging]
+      summary: 本人单聊收藏，按收藏时间倒序；可限定所属会话
+      parameters:
+        - {name: conversationId, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: 收藏列表，撤回后 content 为空}
+        '400': {description: 参数不合法}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 指定会话不可见}
+  /groups/favorites:
+    get:
+      tags: [Groups]
+      summary: 本人群聊收藏，按收藏时间倒序；可限定所属群
+      parameters:
+        - {name: groupId, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: 收藏列表，撤回后 content 为空}
+        '400': {description: 参数不合法}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 指定群不可见}
+  /messaging/search:
+    get:
+      tags: [Messaging]
+      summary: 搜索可见单聊文本；指定会话时先过滤再取前 N 条
+      parameters:
+        - {name: query, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}}
+        - {name: conversationId, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, minimum: 1, maximum: 100}}
+      responses:
+        '200': {description: 按时间倒序的未撤回消息命中列表，包含 conversationId 和 messageId}
+        '400': {description: 参数不合法}
+        '401': {description: 需要登录}
+        '404': {description: 指定会话不可见}
+  /groups/search/messages:
+    get:
+      tags: [Groups]
+      summary: 搜索可见群聊文本；指定群组时先过滤再取前 N 条
+      parameters:
+        - {name: query, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}}
+        - {name: groupId, in: query, schema: {type: string, format: uuid}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, minimum: 1, maximum: 100}}
+      responses:
+        '200': {description: 按时间倒序的未撤回消息命中列表，包含 groupId 和 messageId}
+        '400': {description: 参数不合法}
+        '401': {description: 需要登录}
+        '404': {description: 指定群不可见}
   /messaging/conversations:
     get:
       tags: [Messaging]
@@ -54,6 +480,70 @@ paths:
       responses:
         '200': {description: 会话}
         '403': {$ref: '#/components/responses/Forbidden'}
+  /messaging/conversations/{conversationId}/messages/{messageId}/context:
+    get:
+      tags: [Messaging]
+      summary: 只读定位本人单聊中的消息，不推进已读
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: messageId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/MessageContext'}
+        '400': {description: 路径标识无效}
+        '401': {description: 需要登录}
+        '404': {description: 会话或消息不存在、已清理或不可见}
+  /messaging/conversations/{conversationId}/messages:
+    post:
+      tags: [Messaging]
+      summary: 发送单聊消息
+      description: 单聊不允许发起受控强制触达；`important=true` 由服务端拒绝，避免无边界强制私聊。
+      responses:
+        '201': {description: 单聊消息已创建}
+        '403': {description: 试图通过单聊发起受控重要通知}
+  /messaging/conversations/{conversationId}/voice-messages:
+    post:
+      tags: [Messaging]
+      summary: 发送单聊语音消息
+      description: 受控音频必须已上传到安全文件模块；当前成员需具有 FORWARD 权限。服务端校验租户、会话成员、拉黑关系、媒体类型、1–60 秒、5 MB 上限和 clientMessageId 幂等。
+      parameters:
+        - {name: conversationId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/VoiceMessageRequest'} }
+      responses:
+        '201': {description: 语音消息已创建, content: {application/json: {schema: {$ref: '#/components/schemas/ChatMessage'} }}}
+        '404': {description: 会话或文件在当前租户和授权范围不可见}
+        '413': {description: 音频超过 5 MB}
+        '415': {description: 仅接受 audio/mp4 或 audio/aac}
+  /messaging/conversations/{conversationId}/messages/{messageId}/heard:
+    post:
+      tags: [Messaging]
+      summary: 标记单聊语音已听
+      description: 仅当前会话成员可调用；重复调用幂等，发送者天然视为已听。
+      responses:
+        '200': {description: 当前用户已听事实}
+        '404': {description: 会话或消息不可见}
+        '409': {description: 目标不是可播放语音}
+  /message-forwards:
+    post:
+      tags: [Messaging]
+      summary: 站内逐条或合并转发消息
+      description: 服务端重新校验源会话、全部源消息和目标会话的租户及成员资格；文件仅形成安全摘要，不复制访问权限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MessageForwardRequest'}
+      responses:
+        '201':
+          description: 转发消息已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MessageForwardResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 源消息或会话在当前授权范围不可见}
   /groups:
     get:
       tags: [Groups]
@@ -63,9 +553,429 @@ paths:
     post:
       tags: [Groups]
       summary: 创建群聊
+      description: 可选普通群、部门群、项目群或业务空间群，并可引用当前企业的有效模板快照。
       responses:
         '201': {description: 群聊已创建}
         '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/voice-messages:
+    post:
+      tags: [Groups]
+      summary: 发送群聊语音消息
+      description: 校验租户、群成员、群禁言、文件 FORWARD 权限、媒体类型、1–60 秒、5 MB 上限和 clientMessageId 幂等；成功后沿用群序号、Outbox 和离线补偿。
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/VoiceMessageRequest'} }
+      responses:
+        '201': {description: 群语音消息已创建, content: {application/json: {schema: {$ref: '#/components/schemas/ChatMessage'} }}}
+        '403': {description: 当前成员被禁言或无发送权限}
+        '404': {description: 群或文件在当前授权范围不可见}
+        '413': {description: 音频超过 5 MB}
+        '415': {description: 仅接受 audio/mp4 或 audio/aac}
+  /groups/{groupId}/messages/{messageId}/heard:
+    post:
+      tags: [Groups]
+      summary: 标记群语音已听
+      description: 每个群成员独立记录，重复调用幂等，不影响其他成员状态。
+      responses:
+        '200': {description: 当前用户已听事实}
+        '404': {description: 群或消息不可见}
+        '409': {description: 目标不是可播放语音}
+  /groups/templates:
+    get:
+      tags: [Groups]
+      summary: 查询当前企业有效群模板
+      responses:
+        '200': {description: 群模板列表}
+  /groups/templates/{templateKey}:
+    put:
+      tags: [Groups]
+      summary: 新增或更新群模板
+      description: 仅企业管理员可操作；模板更新不会静默覆盖已经创建的群。
+      parameters:
+        - name: templateKey
+          in: path
+          required: true
+          schema: {type: string, maxLength: 80}
+      responses:
+        '200': {description: 群模板}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/messages/{messageId}/context:
+    get:
+      tags: [Groups]
+      summary: 只读定位本人群聊中的消息，不推进已读
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: messageId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/MessageContext'}
+        '400': {description: 路径标识无效}
+        '401': {description: 需要登录}
+        '404': {description: 群聊或消息不存在、已清理或不可见}
+  /groups/{groupId}/messages:
+    post:
+      tags: [Groups]
+      summary: 发送群消息或受控重要通知
+      description: 普通消息面向群成员；`important=true` 仅允许群主、群管理员或企业管理员，并必须提供 2 至 200 字 `deliveryReason`。范围固定为当前群，接收人可确认收到，发起动作和业务原因写入审计。
+      responses:
+        '201': {description: 群消息已创建}
+        '400': {description: 重要通知缺少业务原因或原因不合法}
+        '403': {description: 当前用户无权发起受控重要通知}
+        '429': {description: 同一发起人在当前群 10 分钟内已发送 3 条受控重要通知}
+  /v2/groups/{groupId}/polls:
+    servers: [{url: /api}]
+    post:
+      tags: [Groups]
+      summary: 创建明确执行结果可见规则的群投票
+      description: 仅创建入口升级为 v2；读取、投票与关闭沿用 v1。旧节点不认识本路径时返回 404，不得自动退回 v1、忽略规则或改为 ALWAYS。服务端仍校验群成员及管理权限。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/GroupPollCreate'}}
+      responses:
+        '201': {$ref: '#/components/responses/GroupPoll'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 群不可见或当前节点不支持 v2 创建，不得降级重试}
+  /groups/{groupId}/polls:
+    get:
+      tags: [Groups]
+      summary: 查询群投票
+      description: 仅当前群成员可读取，始终返回参与人数与本人选择，不返回其他成员身份。选项票数按 resultVisibility 控制；未获准时 voteCount 为 null，管理员不绕过规则。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 群投票列表
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/GroupPoll'}}
+        '404': {description: 群不存在或当前用户不是成员}
+    post:
+      tags: [Groups]
+      summary: 创建群投票
+      description: 仅群主或管理员可创建；支持单选、多选、匿名、截止时间和结果可见规则。省略 resultVisibility 沿用 ALWAYS；规则创建后不可修改。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '201': {$ref: '#/components/responses/GroupPoll'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/GroupPollCreate'}}
+  /groups/{groupId}/polls/{pollId}/vote:
+    put:
+      tags: [Groups]
+      summary: 提交或更新本人投票选择
+      description: 截止前覆盖本人当前选择；选项和选择数量由服务端校验。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: pollId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/GroupPoll'}
+        '409': {description: 投票已截止或关闭}
+  /groups/{groupId}/polls/{pollId}/close:
+    post:
+      tags: [Groups]
+      summary: 提前关闭群投票
+      description: 仅群主或管理员可执行，确认词为 CLOSE_GROUP_POLL。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: pollId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/GroupPoll'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/workspace-summary:
+    get:
+      tags: [Groups]
+      summary: 群聊协作最小摘要
+      description: 仅当前群成员。只统计进行中的投票/签到/收集和本人未处理数量，不含计票、身份名单、材料或坐标。未来未开始签到不计入；入口优先本人未处理，再按创建时间倒序。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 群协作摘要, content: {application/json: {schema: {$ref: '#/components/schemas/GroupWorkspaceSummary'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: 群不存在或当前用户不是同租户群成员}
+  /groups/{groupId}/check-ins:
+    get:
+      tags: [Groups]
+      summary: 查询群签到
+      description: 群成员只返回聚合和本人状态；群主或管理员可查看签到及补签明细。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 群签到列表, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/GroupCheckIn'}}}}}
+        '404': {description: 群不存在或当前用户不是成员}
+    post:
+      tags: [Groups]
+      summary: 创建定位群签到
+      description: 仅群主或管理员可创建；必须明确定位用途、范围与时间窗口。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/GroupCheckInCreate'}}}}
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '201': {description: 群签到已创建, content: {application/json: {schema: {$ref: '#/components/schemas/GroupCheckIn'}}}}
+        '400': {description: 坐标/半径/时间安排不合法}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/check-ins/{checkInId}/submit:
+    post:
+      tags: [Groups]
+      summary: 提交本人定位签到
+      description: 调用者必须确认定位用途；服务端校验群成员、时间窗口、坐标、精度和距离。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: checkInId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 更新后的群签到, content: {application/json: {schema: {$ref: '#/components/schemas/GroupCheckIn'}}}}
+        '409': {description: 不在时间或位置范围内}
+  /groups/{groupId}/check-ins/{checkInId}/makeup-requests:
+    post:
+      tags: [Groups]
+      summary: 申请补签
+      description: 原 endsAt 到达且本人尚未签到时可提交，提前关闭不缩短这个等待边界；同一成员仅保留一个待处理申请。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: checkInId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: 更新后的群签到, content: {application/json: {schema: {$ref: '#/components/schemas/GroupCheckIn'}}}}
+        '409': {description: 尚未到达原结束时间}
+  /groups/{groupId}/check-ins/{checkInId}/makeup-requests/{makeupRequestId}/decision:
+    post:
+      tags: [Groups]
+      summary: 审批补签申请
+      description: 仅群主或管理员可审批；批准后形成 MAKEUP 签到事实。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: checkInId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: makeupRequestId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve, decisionNote]
+              properties:
+                approve: {type: boolean}
+                decisionNote: {type: string, maxLength: 500}
+      responses:
+        '200': {description: 更新后的群签到, content: {application/json: {schema: {$ref: '#/components/schemas/GroupCheckIn'}}}}
+        '409': {description: 申请已被处理，必须刷新核对}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/check-ins/{checkInId}/close:
+    post:
+      tags: [Groups]
+      summary: 提前关闭群签到
+      description: 仅群主或管理员可执行，确认词为 CLOSE_GROUP_CHECK_IN。
+      responses:
+        '200': {description: 群签到已关闭}
+  /groups/{groupId}/check-ins/{checkInId}/export:
+    get:
+      tags: [Groups]
+      summary: 导出群签到统计 CSV
+      description: 仅群主或管理员可导出，导出动作写入审计。文本单元格的控制字符转为空格，公式前缀（含兼容全角形式及前置空白、格式字符、引号）添加可见“文本：”标记；CSV 用于人工阅读，不作为无损导入格式，原始 JSON 不变。
+      responses:
+        '200': {description: UTF-8 CSV 统计文件}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/collection-tasks:
+    get:
+      tags: [Groups]
+      summary: 查询群资料收集任务
+      description: 群成员仅返回本人提交；群主或管理员可查看群内完成统计和提交明细。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 资料收集任务列表, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/CollectionTask'}}}}}
+        '404': {description: 群不存在或当前用户不是成员}
+    post:
+      tags: [Groups]
+      summary: 发布群资料收集任务
+      description: 仅群主或管理员可发布；字段标识、字段类型、必填要求和截止时间由服务端校验。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CollectionTaskCreate'}}}}
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '201': {description: 资料收集任务已创建, content: {application/json: {schema: {$ref: '#/components/schemas/CollectionTask'}}}}
+        '400': {description: 字段类型/名称/键、数量或截止时间不合法}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/collection-tasks/{taskId}/submission:
+    put:
+      tags: [Groups]
+      summary: 提交或更新本人资料
+      description: 仅任务截止前可覆盖本人提交；必填字段和未知字段由服务端校验，不返回其他成员材料。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CollectionSubmissionRequest'}
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: taskId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 更新后的资料收集任务, content: {application/json: {schema: {$ref: '#/components/schemas/CollectionTask'}}}}
+        '400': {description: 必填缺失、未知字段、格式错误或字段超长}
+        '404': {description: 群/任务不存在或当前用户不是成员}
+        '409': {description: 任务已关闭或截止}
+  /groups/{groupId}/collection-tasks/{taskId}/close:
+    post:
+      tags: [Groups]
+      summary: 提前关闭群资料收集任务
+      description: 仅群主或管理员可执行，确认词为 CLOSE_GROUP_COLLECTION。
+      parameters:
+        - {name: groupId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: taskId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation]
+              properties:
+                confirmation: {type: string, const: CLOSE_GROUP_COLLECTION}
+      responses:
+        '200': {description: 资料收集任务已关闭, content: {application/json: {schema: {$ref: '#/components/schemas/CollectionTask'}}}}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /groups/{groupId}/collection-tasks/{taskId}/export:
+    get:
+      tags: [Groups]
+      summary: 导出群资料收集结果 CSV
+      description: 仅群主或管理员可导出当前群数据，导出动作写入审计。成员名称、字段标签和值统一转义 CSV 引号、将控制字符转为空格，对公式前缀（含兼容全角形式及前置空白、格式字符、引号）添加可见“文本：”标记。负号数字也会标记；CSV 用于人工阅读，不作为无损导入格式，数据库及原始 JSON 不变。
+      responses:
+        '200': {description: UTF-8 CSV 资料收集结果}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/directory:
+    get:
+      tags: [Organization]
+      summary: 企业成员、常用联系人及外部联系人目录
+      description: 外部协作者和访客的敏感组织字段按企业策略隐藏；偏好仅返回当前调用者数据。
+      responses:
+        '200': {description: 授权后的联系人目录}
+  /organization/members/{userId}/classification:
+    put:
+      tags: [Organization]
+      summary: 设置内部成员、外部协作者或访客身份
+      description: 仅企业管理员可操作并写审计。
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200': {description: 更新后的成员目录投影}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/contacts/{userId}/preference:
+    put:
+      tags: [Organization]
+      summary: 设置常用联系人或外部联系人黑名单
+      description: 内部成员不能被个人拉黑；任一方向拉黑后服务端拒绝新单聊与新消息。
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200': {description: 更新后的联系人投影}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces:
+    get:
+      tags: [Organization]
+      summary: 查询当前成员可见的业务空间
+      description: 按租户、成员资格和指定部门范围裁剪；空间管理员同时取得待处理加入申请。
+      responses:
+        '200': {description: 可见业务空间及当前成员状态}
+    post:
+      tags: [Organization]
+      summary: 创建业务空间
+      description: 仅企业管理员可创建并配置可见范围、加入规则和空间管理员。
+      responses:
+        '201': {description: 业务空间已创建}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}:
+    put:
+      tags: [Organization]
+      summary: 更新或停用业务空间
+      description: 仅企业管理员可更新；停用后拒绝新申请和邀请。
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 更新后的业务空间}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}/regions:
+    post:
+      tags: [Organization]
+      summary: 新增业务空间下级区域
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '201': {description: 已新增区域}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}/join-requests:
+    post:
+      tags: [Organization]
+      summary: 加入或申请加入业务空间
+      description: OPEN 直接加入，APPROVAL 幂等创建待处理申请，INVITE_ONLY 拒绝自行申请。
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 更新后的成员状态}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}/join-requests/cancel:
+    post:
+      tags: [Organization]
+      summary: 取消本人待处理的加入申请
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 申请已取消或当前状态保持不变}
+  /organization/business-spaces/{spaceId}/join-requests/{joinRequestId}/decision:
+    post:
+      tags: [Organization]
+      summary: 批准或拒绝加入申请
+      description: 仅企业管理员或该空间管理员可操作。
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: joinRequestId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 申请已处理}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}/members:
+    post:
+      tags: [Organization]
+      summary: 邀请企业成员加入业务空间
+      description: 仅企业管理员或空间管理员可邀请，且停用空间拒绝新增成员。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BusinessSpaceMemberInvitation'}
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 成员已加入}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /organization/business-spaces/{spaceId}/members/me:
+    delete:
+      tags: [Organization]
+      summary: 退出业务空间
+      description: 保留成员事实；最后一名空间管理员不能退出。
+      parameters:
+        - {name: spaceId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 已退出或当前状态保持不变}
   /files:
     get:
       tags: [Files]
@@ -79,6 +989,114 @@ paths:
         '201': {description: 文件已上传}
         '413': {description: 文件过大}
         '429': {$ref: '#/components/responses/RateLimited'}
+  /files/{fileId}/permissions:
+    post:
+      tags: [Files]
+      summary: 对同租户用户手动授权
+      description: 既有无期限接口，文件锁内核对 MANAGE_PERMISSIONS、权限上限与可再授权来源；不自动给予继续委托能力。只有无限期委托来源或真实所有者可创建此无期限授权。有期限的委托人须使用文档中心 grants 并明确 expiresAt；新记录包含真实授权人，不扩展角色权限。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/FilePermissionRequest'}}
+      responses:
+        '200': {description: 文件元数据, content: {application/json: {schema: {$ref: '#/components/schemas/SecureFileDescriptor'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {description: ACCESS_DENIED；权限不可再授权或 DOCUMENT_GRANT_EXPIRY_EXCEEDS_AUTHORITY，拒绝不写入授权}
+        '404': {description: 文件/目标用户不可访问、跨租户或缺少管理权限}
+  /files/{fileId}/access-ticket:
+    post:
+      tags: [Files]
+      summary: 签发当前账号的短时文件动作票据
+      description: 只接受 PREVIEW 或 DOWNLOAD。按同文件锁重查状态、动作授权及当前下载策略。读取非当前版本还须 VERSION_READ；DOWNLOAD 授权不能绕过 download_restricted。票据绑定租户、用户、文件、版本和动作，5 分钟到期；策略修改作废旧票据。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/FileTicketRequest'}}
+      responses:
+        '200': {description: 动作票据, content: {application/json: {schema: {$ref: '#/components/schemas/FileAccessTicket'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {description: ACCESS_DENIED；DOCUMENT_DOWNLOAD_RESTRICTED，当前策略禁止下载}
+        '404': {description: 对象或版本不可访问、跨租户或缺少具体动作权限}
+        '415': {description: 文件不支持该预览}
+  /files/{fileId}/content:
+    get:
+      tags: [Files]
+      summary: 使用动作票据读取文件或原生 JSON 数据
+      description: 重新检查当前动作权限与下载策略。旧票据不能绕过后续限制，也不扩大历史版本权限。仅针对本次响应；已返回或客户端缓存的字节无法撤回。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: action, in: query, required: true, schema: {type: string, enum: [PREVIEW, DOWNLOAD]}}
+        - {name: ticket, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 已授权内容，原生文档返回 JSON；不是 Office/PDF 导出}
+        '403': {description: ACCESS_DENIED；当前下载策略拒绝或票据不匹配/已失效}
+        '404': {description: 对象不可访问、跨租户、缺动作权限或实体内容不存在}
+  /files/{fileId}/versions:
+    get:
+      tags: [Files]
+      summary: 查看已授权文件版本元数据
+      description: 要求 VERSION_READ；原生文档也可查看元数据，不授予正文或恢复权限。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 版本元数据列表}
+        '404': {description: 对象不可访问或缺少 VERSION_READ}
+    post:
+      tags: [Files]
+      summary: 上传普通文件的新版本
+      description: 要求同租户有效 EDIT_CONTENT 与 CREATE_VERSION，行锁内重查权限后只允许持久类型 BINARY。文件名扩展名须一致且满足既有类型/大小限制；原生文档编辑应使用文档中心，不以客户端 MIME 判断类型。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '201': {description: 新版本已创建, content: {application/json: {schema: {$ref: '#/components/schemas/SecureFileDescriptor'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {description: 对象不可访问、删除态、跨租户或缺少具体动作权限}
+        '409': {description: RESOURCE_CONFLICT；非 BINARY 文档请在文档中心操作，原正文和版本不变}
+        '413': {description: 超过既有文件大小限制}
+        '415': {description: 扩展名不一致或内容类型不支持}
+  /files/{fileId}/copies:
+    post:
+      tags: [Files]
+      summary: 创建文件副本
+      description: 既有接口；要求同租户有效 COPY 权限且类型 BINARY。复制当前版本前核对临时副本的 SHA-256 与字节数；来源损坏或校验元数据无效时失败关闭，不自动采用新哈希，不改来源。副本继承密级、下载/open-with 限制、水印、保留期与 legal hold，保持独立归属并记录 FILE_COPIED；后续管理保护仍需另行授权和审计，请求不自动重放。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/FileCopyRequest'}}
+      responses:
+        '201': {description: 副本已创建, content: {application/json: {schema: {$ref: '#/components/schemas/SecureFileDescriptor'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {description: 来源文件不存在或无当前 COPY 权限；跨租户同样隐藏对象}
+        '409': {description: RESOURCE_CONFLICT；非 BINARY 文档请在文档中心操作，不创建二进制副本}
+        '500': {description: REQUEST_REJECTED；来源完整性或存储不可用，不发布本次副本，需管理员隔离核对, content: {application/json: {schema: {$ref: '#/components/schemas/ApiError'}}}}
+  /files/{fileId}/versions/{versionNo}/restore:
+    post:
+      tags: [Files]
+      summary: 将历史文件版本恢复为新版本
+      description: 既有接口；服务端要求同租户有效 CREATE_VERSION 与 VERSION_RESTORE 权限，Android 选择器另外要求 VERSION_READ。核对来源版本 SHA-256 与长度后才创建新版本和更新当前指针，保留历史与 FILE_VERSION_RESTORED 审计；来源损坏不更改当前版本。请求不自动重放。
+      parameters:
+        - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: versionNo, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '201': {description: 历史内容已恢复为新版本, content: {application/json: {schema: {$ref: '#/components/schemas/SecureFileDescriptor'}}}}
+        '404': {description: 文件/来源版本不存在、跨租户或缺少具体动作权限}
+        '409': {description: RESOURCE_CONFLICT；非 BINARY 文档请在文档中心恢复历史，原正文和版本不变}
+        '500': {description: REQUEST_REJECTED；来源完整性或存储不可用，原指针与历史不变，需管理员隔离核对, content: {application/json: {schema: {$ref: '#/components/schemas/ApiError'}}}}
   /approvals/instances:
     get:
       tags: [Approvals]
@@ -96,20 +1114,1053 @@ paths:
       summary: 今日考勤状态
       responses:
         '200': {description: 今日考勤}
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: 查询当前用户应用内通知
+      description: 正文预览仅在企业与个人同时允许时返回。群提及通知（resourceType 为 MESSAGE，type 为 GROUP_MENTION 或 GROUP_MENTION_ALL）增加可空 groupId，仅在当前具备群消息访问权时提供。消息已编辑、撤回、清理、群已静音或失权时不下发原预览。旧客户端可忽略新增字段；定位须再次访问授权上下文接口。
+      parameters:
+        - {name: unreadOnly, in: query, schema: {type: boolean, default: false}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
+      responses:
+        '200': {description: 已按有效隐私策略裁剪的通知列表, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/NotificationItem'}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /notifications/preference:
+    get:
+      tags: [Notifications]
+      summary: 查询个人通知偏好和企业隐私策略
+      responses:
+        '200':
+          description: 有效通知与页面隐私策略
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/NotificationPreference'} }
+    put:
+      tags: [Notifications]
+      summary: 更新个人通知偏好
+      description: 企业策略优先；个人只能进一步减少正文暴露和通知打扰。
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/NotificationPreferenceRequest'} }
+      responses:
+        '200':
+          description: 更新后的有效偏好
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/NotificationPreference'} }
+        '400': {$ref: '#/components/responses/BadRequest'}
+  /message-policy:
+    get:
+      tags: [Collaboration]
+      summary: 查询企业消息与隐私策略
+      description: 仅企业管理员可访问。
+      responses:
+        '200': {description: 企业消息与隐私策略}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    put:
+      tags: [Collaboration]
+      summary: 修改企业消息与隐私策略
+      description: 仅企业管理员可操作，必须提交 CONFIRM_PRIVACY_POLICY 并写审计。
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/MessagePolicyRequest'} }
+      responses:
+        '200': {description: 更新后的企业策略}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /admin/access:
     get:
       tags: [Governance]
       summary: 当前治理后台访问范围
+      description: 普通成员可调用以安全判定入口；仅返回布尔角色投影与当前会话设备可信状态，不返回任何管理数据。
       responses:
-        '200': {description: 治理权限}
+        '200': {description: 治理权限, content: {application/json: {schema: {$ref: '#/components/schemas/AdminAccess'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /admin/platform/mobile-summary:
+    get:
+      tags: [Governance]
+      summary: 移动平台运营只读摘要
+      description: 仅 PLATFORM_OPERATOR 且当前会话设备为 TRUSTED/NORMAL；在最多 50 个租户元数据窗口内分页并审计读取，每身份每分钟最多 30 次，不返回业务正文、秘密或强动作入口。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 0, maximum: 49, default: 0}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 25}}
+      responses:
+        '200': {description: 平台摘要, content: {application/json: {schema: {$ref: '#/components/schemas/MobilePlatformSummary'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /admin/operations/mobile-summary:
+    get:
+      tags: [Governance]
+      summary: 移动运维与安全只读摘要
+      description: 仅 OPERATIONS 或 SECURITY_AUDITOR 且当前会话设备为 TRUSTED/NORMAL；在最多 50 条告警和 50 条脱敏审计元数据窗口内分页并审计读取，每身份每分钟最多 30 次。绝不返回 secret、令牌、消息/文件/文档、SDP/ICE 或媒体内容。
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 0, maximum: 49, default: 0}}
+        - {name: size, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 25}}
+      responses:
+        '200': {description: 运维安全摘要, content: {application/json: {schema: {$ref: '#/components/schemas/MobileOperationsSummary'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /admin/operations/risk-alerts/{alertId}:
+    put:
+      tags: [Governance]
+      summary: 安全审计员处置风险告警
+      description: 仅 SECURITY_AUDITOR；需要处置依据、精确确认词 CONFIRM_ALERT_HANDLING。移动端提交幂等键，相同操作者重复相同键和请求不重复处置或审计；同键异参返回 409。
+      parameters:
+        - {name: alertId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AlertHandleRequest'}}
+      responses:
+        '200': {description: 更新后的告警元数据}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 告警不存在}
+        '409': {description: GOVERNANCE_IDEMPOTENCY_KEY_REUSED}
+  /open-platform/token:
+    post:
+      tags: [OpenPlatform]
+      summary: 使用应用凭据换取短期机器令牌
+      description: 使用 HTTP Basic，username 为 applicationId，password 为一次性创建/轮换时获得的 client secret。与人类 Bearer 会话完全分离，并校验应用/凭据状态、有效期和来源 IP。
+      security: [{applicationBasic: []}]
+      responses:
+        '200': {description: 15 分钟机器令牌, content: {application/json: {schema: {$ref: '#/components/schemas/OpenPlatformToken'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /open/bot/text-messages:
+    post:
+      tags: [OpenPlatform]
+      summary: 受控机器人向已安装目标发送纯文本
+      description: 需要 HaoChat-App 机器令牌、bot.text.send scope、应用/租户限流、活动机器人绑定和活动目标安装；只调用消息/群公开端口，不支持文件、外发或高风险动作。
+      security: [{applicationToken: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OpenPlatformBotTextRequest'}}}}
+      responses:
+        '200': {description: 幂等发送结果, content: {application/json: {schema: {$ref: '#/components/schemas/OpenPlatformBotMessageResult'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /open-platform/admin/applications:
+    get:
+      tags: [OpenPlatform]
+      summary: 当前租户应用台账
+      description: 仅租户管理员；永不返回存储的 client secret。
+      responses: {'200': {description: 租户隔离应用列表}}
+    post:
+      tags: [OpenPlatform]
+      summary: 创建应用与首次凭据
+      description: clientSecret 仅在本次 201 响应显示一次，服务端仅存 BCrypt 强哈希。
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OpenPlatformApplicationRequest'}}}}
+      responses:
+        '201': {description: 应用和一次性 secret}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /open-platform/admin/applications/{applicationId}:
+    patch:
+      tags: [OpenPlatform]
+      summary: 修改应用 scope、状态、IP 与限流
+      description: REVOKED 为终态，不能重新启用；撤销同时使活动机器令牌失效。
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 更新后的应用}, '403': {$ref: '#/components/responses/Forbidden'}, '404': {description: 当前租户不可见}, '409': {description: 已撤销应用不能重新启用}}
+  /open-platform/admin/applications/{applicationId}/credentials/rotate:
+    post:
+      tags: [OpenPlatform]
+      summary: 轮换并撤销旧凭据/令牌
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 只显示一次的新 clientSecret}, '404': {description: 当前租户不可见}}
+  /open-platform/admin/applications/{applicationId}/credentials/revoke:
+    post:
+      tags: [OpenPlatform]
+      summary: 撤销应用所有活动凭据和令牌
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'204': {description: 已撤销}, '404': {description: 当前租户不可见}}
+  /open-platform/admin/applications/{applicationId}/webhooks:
+    get:
+      tags: [OpenPlatform]
+      summary: 查询应用 Webhook 订阅
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 订阅列表，不含签名 secret}}
+    post:
+      tags: [OpenPlatform]
+      summary: 创建 allowlisted 事件订阅
+      description: HTTPS only；拒绝 private/loopback/link-local/multicast/unspecified 地址。签名 secret 仅本次显示。
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OpenPlatformWebhookRequest'}}}}
+      responses: {'201': {description: 订阅与一次性 signingSecret}, '400': {$ref: '#/components/responses/BadRequest'}}
+  /open-platform/admin/applications/{applicationId}/webhooks/{subscriptionId}:
+    patch:
+      tags: [OpenPlatform]
+      summary: 暂停、启用或永久撤销 Webhook 订阅
+      description: REVOKED 为终态，不能重新启用或继续轮换签名 secret。
+      parameters:
+        - {name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: subscriptionId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [ACTIVE, SUSPENDED, REVOKED]}
+      responses:
+        '200': {description: 更新后的脱敏订阅}
+        '404': {description: 当前租户不可见}
+        '409': {description: 已撤销订阅不能重新启用}
+  /open-platform/admin/applications/{applicationId}/webhooks/{subscriptionId}/secret/rotate:
+    post:
+      tags: [OpenPlatform]
+      summary: 轮换 Webhook 签名 Secret
+      description: 递增签名版本，旧 secret 立即失效；新 signingSecret 仅本次响应显示。
+      parameters:
+        - {name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: subscriptionId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 脱敏订阅与一次性 signingSecret}
+        '404': {description: 当前租户不可见}
+        '409': {description: 已撤销订阅不可轮换}
+  /open-platform/admin/webhook-deliveries:
+    get:
+      tags: [OpenPlatform]
+      summary: 查看当前租户投递、尝试与死信
+      parameters: [{name: status, in: query, schema: {type: string, enum: [PENDING, DELIVERING, DELIVERED, DEAD_LETTER]}}, {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200}}]
+      responses: {'200': {description: 脱敏投递历史}}
+  /open-platform/admin/webhook-deliveries/{deliveryId}/replay:
+    post:
+      tags: [OpenPlatform]
+      summary: 安全手动重放死信
+      description: 重新校验活动订阅与 SSRF，产生新 eventId/idempotencyKey 并保留 replayOf。
+      parameters: [{name: deliveryId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 新投递}, '409': {description: 非当前租户死信或不可重放}}
+  /open-platform/admin/applications/{applicationId}/bot:
+    post:
+      tags: [OpenPlatform]
+      summary: 绑定人类可见 BOT 身份
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: BOT 身份}}
+  /open-platform/admin/applications/{applicationId}/bot/installations:
+    get:
+      tags: [OpenPlatform]
+      summary: 查询当前租户应用的机器人安装记录
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {description: 安装与移除状态列表}, '404': {description: 当前租户不可见}}
+    post:
+      tags: [OpenPlatform]
+      summary: 显式安装机器人到本租户 DIRECT/GROUP 目标
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'201': {description: 安装记录}, '403': {$ref: '#/components/responses/Forbidden'}, '404': {description: 目标不可见}}
+  /open-platform/admin/applications/{applicationId}/bot/installations/{installationId}:
+    delete:
+      tags: [OpenPlatform]
+      summary: 移除机器人安装并立即阻止后续发送
+      parameters: [{name: applicationId, in: path, required: true, schema: {type: string, format: uuid}}, {name: installationId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'204': {description: 已移除}, '404': {description: 当前租户不可见}}
+  /open-platform/admin/audit:
+    get:
+      tags: [OpenPlatform]
+      summary: 当前租户开放平台只读审计
+      description: 不含 client/signing secret、令牌、签名 header、消息/文件正文或回调响应体。
+      responses: {'200': {description: 脱敏审计事件}}
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: opaque
+    applicationBasic:
+      type: http
+      scheme: basic
+    applicationToken:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: '`HaoChat-App <opaque-token>`；不得使用人类 Bearer 会话代替。'
   schemas:
+    FilePermissionRequest:
+      type: object
+      required: [userId, permissions]
+      properties:
+        userId: {type: string, format: uuid}
+        permissions: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}
+    FileTicketRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: [PREVIEW, DOWNLOAD]}
+        versionNo: {type: [integer, 'null'], minimum: 1}
+    FileAccessTicket:
+      type: object
+      required: [ticket, action, versionNo, expiresAt]
+      properties:
+        ticket: {type: string}
+        action: {type: string, enum: [PREVIEW, DOWNLOAD]}
+        versionNo: {type: integer, minimum: 1}
+        expiresAt: {type: string, format: date-time}
+    FileCopyRequest:
+      type: object
+      required: [displayName, locationCode]
+      properties:
+        displayName: {type: string, minLength: 1, maxLength: 255}
+        locationCode: {type: string, enum: [PERSONAL, TEAM, CHAT]}
+    SecureFileDescriptor:
+      type: object
+      required: [id, displayName, mediaType, sizeBytes, sha256, previewSupported, permissions, status, currentVersion, locationCode, ownerUserId, watermarkEnabled, legalHold, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        displayName: {type: string}
+        mediaType: {type: string}
+        sizeBytes: {type: integer, format: int64}
+        sha256: {type: string}
+        previewSupported: {type: boolean}
+        permissions: {type: array, uniqueItems: true, items: {type: string}}
+        status: {type: string}
+        currentVersion: {type: integer, minimum: 1}
+        locationCode: {type: string}
+        ownerUserId: {type: string, format: uuid}
+        watermarkEnabled: {type: boolean}
+        retentionUntil: {type: [string, 'null'], format: date-time}
+        legalHold: {type: boolean}
+        deletedAt: {type: [string, 'null'], format: date-time}
+        createdAt: {type: string, format: date-time}
+    GroupPollCreate:
+      type: object
+      required: [title, description, pollType, closesAt, options]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 1000}
+        pollType: {type: string, enum: [SINGLE, MULTIPLE]}
+        maxChoices: {type: integer, minimum: 1, maximum: 12, description: 多选时必填且不超过选项数量；单选固定为 1}
+        anonymous: {type: boolean, default: false}
+        closesAt: {type: string, format: date-time, description: 必须晚于当前时间 1 分钟且不超过 90 天}
+        options: {type: array, minItems: 2, maxItems: 12, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 200}}
+        resultVisibility:
+          type: string
+          enum: [ALWAYS, AFTER_VOTE, AFTER_CLOSE]
+          default: ALWAYS
+          description: ALWAYS 始终可见；AFTER_VOTE 本人投票后或结束后可见；AFTER_CLOSE 关闭或截止后可见。管理员也遵循规则。
+    GroupPoll:
+      type: object
+      required: [id, groupId, createdBy, createdByDisplayName, title, description, pollType, maxChoices, anonymous, status, closesAt, participantCount, canManage, options, resultVisibility, resultsVisible]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string, format: uuid}
+        createdBy: {type: string, format: uuid}
+        createdByDisplayName: {type: string}
+        title: {type: string}
+        description: {type: string}
+        pollType: {type: string, enum: [SINGLE, MULTIPLE]}
+        maxChoices: {type: integer, minimum: 1, maximum: 12}
+        anonymous: {type: boolean}
+        status: {type: string, enum: [OPEN, CLOSED, EXPIRED]}
+        closesAt: {type: string, format: date-time}
+        closedAt: {type: [string, 'null'], format: date-time}
+        participantCount: {type: integer, minimum: 0, description: 参与人数可见，不包含投票者身份}
+        canManage: {type: boolean}
+        options: {type: array, items: {$ref: '#/components/schemas/GroupPollOption'}}
+        resultVisibility: {type: string, enum: [ALWAYS, AFTER_VOTE, AFTER_CLOSE]}
+        resultsVisible: {type: boolean, description: 本次响应是否获准读取选项票数，不由客户端自行推断}
+    GroupPollOption:
+      type: object
+      required: [id, label, sortOrder, voteCount, selectedByMe]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        sortOrder: {type: integer, minimum: 0}
+        voteCount: {type: [integer, 'null'], minimum: 0, description: resultsVisible=false 时为 null，不能解释为零票}
+        selectedByMe: {type: boolean}
+    AdminAccess:
+      type: object
+      required: [enterpriseAdmin, platformOperator, operations, securityAuditor, trustedDevice]
+      properties:
+        enterpriseAdmin: {type: boolean}
+        platformOperator: {type: boolean}
+        operations: {type: boolean}
+        securityAuditor: {type: boolean}
+        trustedDevice: {type: boolean, description: 当前会话设备同时为 TRUSTED 与 NORMAL}
+    GovernanceDashboard:
+      type: object
+      required: [domain, tenantCount, activeUsers, messages, files, approvals, clockRecords, openAlerts, generatedAt]
+      properties:
+        domain: {type: string, enum: [ENTERPRISE, PLATFORM, OPERATIONS]}
+        tenantCount: {type: integer, format: int64, minimum: 0}
+        activeUsers: {type: integer, format: int64, minimum: 0}
+        messages: {type: integer, format: int64, minimum: 0}
+        files: {type: integer, format: int64, minimum: 0}
+        approvals: {type: integer, format: int64, minimum: 0}
+        clockRecords: {type: integer, format: int64, minimum: 0}
+        openAlerts: {type: integer, format: int64, minimum: 0}
+        generatedAt: {type: string, format: date-time}
+    MobilePlatformSummary:
+      type: object
+      required: [dashboard, tenants, page, size, total, hasNext]
+      properties:
+        dashboard: {$ref: '#/components/schemas/GovernanceDashboard'}
+        page: {type: integer, minimum: 0}
+        size: {type: integer, minimum: 1, maximum: 50}
+        total: {type: integer, minimum: 0, maximum: 50}
+        hasNext: {type: boolean}
+        tenants:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            required: [id, code, name, status, userCount, createdAt]
+            properties:
+              id: {type: string, format: uuid}
+              code: {type: string}
+              name: {type: string}
+              status: {type: string}
+              userCount: {type: integer, minimum: 0}
+              createdAt: {type: string, format: date-time}
+    MobileOperationsSummary:
+      type: object
+      required: [dashboard, readiness, openPlatform, riskAlerts, auditEvents, page, size, hasNext]
+      properties:
+        dashboard: {$ref: '#/components/schemas/GovernanceDashboard'}
+        page: {type: integer, minimum: 0}
+        size: {type: integer, minimum: 1, maximum: 50}
+        hasNext: {type: boolean}
+        readiness: {$ref: '#/components/schemas/OperationsReadiness'}
+        openPlatform: {$ref: '#/components/schemas/OpenPlatformOperationsSummary'}
+        riskAlerts: {type: array, maxItems: 50, items: {type: object}}
+        auditEvents: {type: array, maxItems: 50, items: {type: object, description: 仅审计元数据}}
+    AlertHandleRequest:
+      type: object
+      required: [status, resolution, confirmation]
+      properties:
+        status: {type: string, enum: [INVESTIGATING, RESOLVED, FALSE_POSITIVE]}
+        resolution: {type: string, minLength: 1, maxLength: 1000}
+        confirmation: {type: string, const: CONFIRM_ALERT_HANDLING}
+        idempotencyKey: {type: [string, 'null'], minLength: 1, maxLength: 120, description: 移动管理端必填；旧浏览器客户端兼容可省略}
+    OperationsReadiness:
+      type: object
+      required: [runtimeStatus, storageStatus, backupStatus, capabilities, generatedAt]
+      properties:
+        runtimeStatus: {type: string}
+        storageStatus: {type: string}
+        backupStatus: {type: string, enum: [FRESH, STALE, MISSING]}
+        backupAgeSeconds: {type: [integer, 'null'], format: int64, minimum: 0}
+        realtimeOutboxPending: {type: [integer, 'null'], format: int64, minimum: 0}
+        realtimeOutboxRetrying: {type: [integer, 'null'], format: int64, minimum: 0}
+        webhookRetryPending: {type: [integer, 'null'], format: int64, minimum: 0}
+        webhookDeadLetters: {type: [integer, 'null'], format: int64, minimum: 0}
+        rtcControlFailures: {type: [integer, 'null'], format: int64, minimum: 0}
+        capabilities:
+          type: array
+          items:
+            type: object
+            required: [name, status, code, detail]
+            properties:
+              name: {type: string}
+              status: {type: string, enum: [READY, BLOCKED]}
+              code: {type: string}
+              detail: {type: string}
+        generatedAt: {type: string, format: date-time}
+    OpenPlatformOperationsSummary:
+      type: object
+      required: [applications, activeApplications, webhooks, activeWebhooks, bots, activeBotInstallations, retryingDeliveries, deadLetters]
+      properties:
+        applications: {type: integer, format: int64, minimum: 0}
+        activeApplications: {type: integer, format: int64, minimum: 0}
+        webhooks: {type: integer, format: int64, minimum: 0}
+        activeWebhooks: {type: integer, format: int64, minimum: 0}
+        bots: {type: integer, format: int64, minimum: 0}
+        activeBotInstallations: {type: integer, format: int64, minimum: 0}
+        retryingDeliveries: {type: integer, format: int64, minimum: 0}
+        deadLetters: {type: integer, format: int64, minimum: 0}
+    OpenPlatformToken:
+      type: object
+      required: [accessToken, tokenType, expiresAt, scopes]
+      properties:
+        accessToken: {type: string, writeOnly: true}
+        tokenType: {type: string, const: HaoChat-App}
+        expiresAt: {type: string, format: date-time}
+        scopes: {type: array, items: {type: string, enum: [bot.text.send, webhook.delivery.read]}}
+    OpenPlatformApplicationRequest:
+      type: object
+      required: [displayName, scopes, ipAllowlist, appRateLimitPerMinute, tenantRateLimitPerMinute]
+      properties:
+        displayName: {type: string, minLength: 1, maxLength: 120}
+        scopes: {type: array, minItems: 1, uniqueItems: true, items: {type: string, enum: [bot.text.send, webhook.delivery.read]}}
+        ipAllowlist: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}
+        appRateLimitPerMinute: {type: integer, minimum: 1, maximum: 10000}
+        tenantRateLimitPerMinute: {type: integer, minimum: 1, maximum: 100000}
+        credentialExpiresAt: {type: [string, 'null'], format: date-time}
+    OpenPlatformWebhookRequest:
+      type: object
+      required: [eventType, endpointUrl, maxAttempts]
+      properties:
+        eventType: {type: string, enum: [message.bot.created, application.status.changed, bot.installation.changed]}
+        endpointUrl: {type: string, format: uri, pattern: '^https://'}
+        maxAttempts: {type: integer, minimum: 1, maximum: 10}
+    OpenPlatformBotTextRequest:
+      type: object
+      required: [targetType, targetId, idempotencyKey, content]
+      properties:
+        targetType: {type: string, enum: [DIRECT, GROUP]}
+        targetId: {type: string, format: uuid}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 160}
+        content: {type: string, minLength: 1, maxLength: 4000, description: 纯文本；禁止文件或外部动作}
+    OpenPlatformBotMessageResult:
+      type: object
+      required: [messageId, clientMessageId, targetType, targetId, senderType, duplicate]
+      properties:
+        messageId: {type: string, format: uuid}
+        clientMessageId: {type: string, format: uuid}
+        targetType: {type: string, enum: [DIRECT, GROUP]}
+        targetId: {type: string, format: uuid}
+        senderType: {type: string, const: BOT}
+        duplicate: {type: boolean}
+    DocumentPermission:
+      type: string
+      enum: [VIEW_METADATA, PREVIEW, DOWNLOAD, FORWARD, EDIT_CONTENT, CREATE_VERSION, VERSION_READ,
+        VERSION_RESTORE, RENAME, MOVE, COPY, EXTERNAL_SHARE, DELETE, RESTORE, MANAGE_PERMISSIONS,
+        PURGE, OWNERSHIP_TRANSFER, AUDIT_READ]
+    DocumentSummary:
+      type: object
+      required: [id, displayName, kind, status, currentVersion, spaceType, sensitivity, favorite, permissions, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        displayName: {type: string, maxLength: 255}
+        kind: {type: string, enum: [BINARY, HAOCHAT_RICH_TEXT, HAOCHAT_TABLE, EXTERNAL_OFFICE]}
+        status: {type: string, enum: [AVAILABLE, DELETED, PURGED]}
+        currentVersion: {type: integer, minimum: 1}
+        etag: {type: string, description: 文件 ID、版本号和持久 SHA-256 前缀构成的版本标识，不含正文}
+        spaceType: {type: string, enum: [PERSONAL, GROUP, BUSINESS_SPACE]}
+        spaceId: {type: [string, 'null'], format: uuid}
+        folderId: {type: [string, 'null'], format: uuid}
+        sensitivity: {type: string, enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED]}
+        downloadRestricted: {type: boolean}
+        openWithRestricted: {type: boolean}
+        favorite: {type: boolean}
+        permissions: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/DocumentPermission'}}
+        updatedAt: {type: string, format: date-time}
+    DocumentCreateRequest:
+      type: object
+      required: [name, kind, content, spaceType, sensitivity, idempotencyKey]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 255}
+        kind: {type: string, enum: [HAOCHAT_RICH_TEXT, HAOCHAT_TABLE]}
+        content: {type: object}
+        templateId: {type: [string, 'null'], format: uuid}
+        spaceType: {type: string, enum: [PERSONAL, GROUP, BUSINESS_SPACE]}
+        spaceId: {type: [string, 'null'], format: uuid}
+        folderId: {type: [string, 'null'], format: uuid}
+        sensitivity: {type: string, enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED]}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    DocumentFolder:
+      type: object
+      required: [id, spaceType, name, status]
+      properties:
+        id: {type: string, format: uuid}
+        parentId: {type: [string, 'null'], format: uuid}
+        spaceType: {type: string, enum: [PERSONAL, GROUP, BUSINESS_SPACE]}
+        spaceId: {type: [string, 'null'], format: uuid}
+        name: {type: string, maxLength: 160}
+        status: {type: string, enum: [ACTIVE, DELETED]}
+    DocumentFolderRequest:
+      type: object
+      required: [spaceType, name]
+      properties:
+        spaceType: {type: string, enum: [PERSONAL, GROUP, BUSINESS_SPACE]}
+        spaceId: {type: [string, 'null'], format: uuid}
+        parentId: {type: [string, 'null'], format: uuid}
+        name: {type: string, minLength: 1, maxLength: 160}
+    DocumentTemplate:
+      type: object
+      required: [id, name, kind, content, active]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, maxLength: 160}
+        kind: {type: string, enum: [HAOCHAT_RICH_TEXT, HAOCHAT_TABLE]}
+        content: {type: object}
+        active: {type: boolean}
+    DocumentTemplateRequest:
+      type: object
+      required: [name, kind, content]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 160}
+        kind: {type: string, enum: [HAOCHAT_RICH_TEXT, HAOCHAT_TABLE]}
+        content: {type: object}
+    DocumentBatchGrant:
+      type: object
+      required: [subjectType, subjectId, permissions, delegated]
+      properties:
+        subjectType: {type: string, enum: [USER, ROLE, DEPARTMENT, GROUP, BUSINESS_SPACE]}
+        subjectId: {type: string, format: uuid}
+        permissions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/DocumentPermission'}
+        expiresAt: {type: [string, 'null'], format: date-time}
+        delegated: {type: boolean}
+    NotificationItem:
+      type: object
+      required: [id, type, resourceType, resourceId, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string}
+        actorUserId: {type: [string, 'null'], format: uuid}
+        actorDisplayName: {type: [string, 'null']}
+        resourceType: {type: string}
+        resourceId: {type: string, format: uuid}
+        bodyPreview: {type: [string, 'null']}
+        readAt: {type: [string, 'null'], format: date-time}
+        createdAt: {type: string, format: date-time}
+        groupId: {type: [string, 'null'], format: uuid, description: 群提及的可选定位提示，不代表正文授权}
+    DocumentDraft:
+      type: object
+      required: [fileId, baseVersion, content, idempotencyKey, updatedAt]
+      properties:
+        fileId: {type: string, format: uuid}
+        baseVersion: {type: integer, minimum: 1}
+        content: {type: object, additionalProperties: true}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120, description: 本人当前草稿标识，作为后续写入条件}
+        updatedAt: {type: string, format: date-time}
+    DocumentContent:
+      type: object
+      required: [fileId, version, kind, content, etag, savedAt]
+      properties:
+        fileId: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        kind: {type: string}
+        content: {type: object, additionalProperties: true}
+        etag: {type: string, description: 该历史或当前版本的持久哈希标识，与同版目录/保存/恢复一致；条件写入仍使用 baseVersion}
+        savedAt: {type: string, format: date-time}
+    DocumentWrite:
+      type: object
+      required: [baseVersion, content, saveSource, idempotencyKey]
+      properties:
+        baseVersion: {type: integer, minimum: 1}
+        content: {type: object, additionalProperties: true}
+        saveSource: {type: string, minLength: 1, maxLength: 20}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+        expectedDraftKey:
+          type: string
+          maxLength: 120
+          description: 省略沿用旧客户端不检查本人草稿标识的语义。空字符串表示本人尚无草稿；非空时必须匹配最近读取或保存的本人草稿 idempotencyKey。与正式版本号独立校验。
+    DocumentBatchRequest:
+      type: object
+      required: [operation, fileIds]
+      properties:
+        operation: {type: string, enum: [DOWNLOAD, MOVE, SOFT_DELETE, RESTORE, GRANT]}
+        fileIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {type: string, format: uuid}
+        targetId: {type: [string, 'null'], format: uuid, description: MOVE 必填的目标文件夹}
+        grant: {oneOf: [{$ref: '#/components/schemas/DocumentBatchGrant'}, {type: 'null'}]}
+        confirmation: {type: [string, 'null'], maxLength: 80}
+    DocumentDownloadAccess:
+      type: object
+      required: [ticket, versionNo, expiresAt]
+      description: 短时票据绑定当前身份、租户、文件、DOWNLOAD 动作和版本；不是原始存储 URL。
+      properties:
+        ticket: {type: string, writeOnly: true}
+        versionNo: {type: integer, minimum: 1}
+        expiresAt: {type: string, format: date-time}
+    DocumentGrantResult:
+      allOf:
+        - {$ref: '#/components/schemas/DocumentBatchGrant'}
+        - type: object
+          required: [fileId, sourceExplanation]
+          properties:
+            fileId: {type: string, format: uuid}
+            sourceExplanation: {type: string}
+            revokedAt: {type: [string, 'null'], format: date-time}
+    DocumentBatchItem:
+      type: object
+      required: [fileId, success, message]
+      properties:
+        fileId: {type: string, format: uuid}
+        success: {type: boolean}
+        errorCode: {type: [string, 'null']}
+        message: {type: string}
+        result:
+          description: 成功 DOWNLOAD 为 DocumentDownloadAccess；成功 GRANT 为 DocumentGrantResult；其他操作可为文档结果或 null。
+          oneOf:
+            - {$ref: '#/components/schemas/DocumentDownloadAccess'}
+            - {$ref: '#/components/schemas/DocumentGrantResult'}
+            - {$ref: '#/components/schemas/DocumentSummary'}
+            - {type: 'null'}
+    DocumentBatchResult:
+      type: object
+      required: [batchId, operation, items]
+      properties:
+        batchId: {type: string, format: uuid}
+        operation: {type: string, enum: [DOWNLOAD, MOVE, SOFT_DELETE, RESTORE, GRANT]}
+        items: {type: array, items: {$ref: '#/components/schemas/DocumentBatchItem'}}
+    VoiceMessageRequest:
+      type: object
+      required: [clientMessageId, fileId, durationSeconds]
+      properties:
+        clientMessageId: {type: string, format: uuid, description: 客户端重试保持不变的幂等键}
+        fileId: {type: string, format: uuid, description: 已上传的受控 M4A/AAC 文件}
+        durationSeconds: {type: integer, minimum: 1, maximum: 60}
+    ChatMessage:
+      type: object
+      required: [id, senderUserId, sequence, messageType, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        conversationId: {type: [string, 'null'], format: uuid}
+        groupId: {type: [string, 'null'], format: uuid}
+        senderUserId: {type: string, format: uuid}
+        sequence: {type: integer, format: int64}
+        messageType: {type: string, enum: [TEXT, FILE, VOICE]}
+        content: {type: [string, 'null']}
+        fileId: {type: [string, 'null'], format: uuid}
+        voiceDurationSeconds: {type: [integer, 'null'], minimum: 1, maximum: 60}
+        heardByMe: {type: boolean, description: 非语音和发送者为 true；语音接收者按用户独立计算}
+        createdAt: {type: string, format: date-time}
+    GroupTaskLink:
+      type: object
+      required: [id, title, endsAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        endsAt: {type: string, format: date-time}
+    GroupTaskSummary:
+      type: object
+      required: [activeCount, pendingForMeCount]
+      properties:
+        activeCount: {type: integer, minimum: 0}
+        pendingForMeCount: {type: integer, minimum: 0, description: 不超过 activeCount，分别表示本人未投票/未签到/未提交}
+        latest:
+          anyOf:
+            - {$ref: '#/components/schemas/GroupTaskLink'}
+            - {type: 'null'}
+    GroupWorkspaceSummary:
+      type: object
+      required: [groupId, polls, checkIns, collections]
+      properties:
+        groupId: {type: string, format: uuid}
+        polls: {$ref: '#/components/schemas/GroupTaskSummary'}
+        checkIns: {$ref: '#/components/schemas/GroupTaskSummary'}
+        collections: {$ref: '#/components/schemas/GroupTaskSummary'}
+    GroupCheckInCreate:
+      type: object
+      required: [title, purposeNotice, latitude, longitude, radiusMeters, startsAt, endsAt]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        purposeNotice: {type: string, minLength: 1, maxLength: 500}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        radiusMeters: {type: integer, minimum: 20, maximum: 5000}
+        startsAt: {type: string, format: date-time, description: 不早于服务器当前时刻 5 分钟之前}
+        endsAt: {type: string, format: date-time, description: 晚于开始和当前时刻 1 分钟且不超过 30 天}
+    GroupCheckInRecord:
+      type: object
+      required: [userId, displayName, method, signedAt]
+      properties:
+        userId: {type: string, format: uuid}
+        displayName: {type: string}
+        method: {type: string, enum: [LOCATION, MAKEUP]}
+        signedAt: {type: string, format: date-time}
+        distanceMeters: {type: [number, 'null']}
+    GroupCheckInMakeupRequest:
+      type: object
+      required: [id, requesterUserId, requesterDisplayName, reason, status, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        requesterUserId: {type: string, format: uuid}
+        requesterDisplayName: {type: string}
+        reason: {type: string}
+        status: {type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED]}
+        decisionNote: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        decidedAt: {type: [string, 'null'], format: date-time}
+    GroupCheckIn:
+      type: object
+      required: [id, groupId, createdBy, createdByDisplayName, title, purposeNotice, radiusMeters, status, startsAt, endsAt, signedCount, memberCount, signedByMe, canManage, records, makeupRequests]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string, format: uuid}
+        createdBy: {type: string, format: uuid}
+        createdByDisplayName: {type: string}
+        title: {type: string}
+        purposeNotice: {type: string}
+        latitude: {type: [number, 'null'], description: 仅当前群管理者返回}
+        longitude: {type: [number, 'null'], description: 仅当前群管理者返回}
+        radiusMeters: {type: integer}
+        status: {type: string, enum: [PENDING, OPEN, CLOSED, EXPIRED]}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        closedAt: {type: [string, 'null'], format: date-time}
+        signedCount: {type: integer, description: 累计签到人数，可能包含已离群成员}
+        memberCount: {type: integer, description: 当前群成员数}
+        signedByMe: {type: boolean}
+        myMethod: {type: [string, 'null']}
+        mySignedAt: {type: [string, 'null'], format: date-time}
+        myMakeupStatus: {type: [string, 'null']}
+        canManage: {type: boolean}
+        records: {type: array, items: {$ref: '#/components/schemas/GroupCheckInRecord'}, description: 仅群管理者返回，普通成员为空}
+        makeupRequests: {type: array, items: {$ref: '#/components/schemas/GroupCheckInMakeupRequest'}, description: 仅群管理者返回，普通成员为空}
+    CollectionTaskCreate:
+      type: object
+      required: [title, description, dueAt, fields]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 1000}
+        dueAt: {type: string, format: date-time, description: 晚于当前时刻 1 分钟且不超过 180 天}
+        fields:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: {$ref: '#/components/schemas/CollectionFieldInput'}
+    CollectionFieldInput:
+      type: object
+      required: [fieldKey, label, fieldType, required]
+      properties:
+        fieldKey: {type: string, pattern: '^[a-z][a-z0-9_]{0,79}$', description: 同任务唯一且不可由成员提交改变}
+        label: {type: string, minLength: 1, maxLength: 120}
+        fieldType: {type: string, enum: [TEXT, LONG_TEXT, NUMBER, DATE]}
+        required: {type: boolean}
+    CollectionField:
+      type: object
+      required: [id, fieldKey, label, fieldType, required, sortOrder]
+      properties:
+        id: {type: string, format: uuid}
+        fieldKey: {type: string}
+        label: {type: string}
+        fieldType: {type: string, enum: [TEXT, LONG_TEXT, NUMBER, DATE]}
+        required: {type: boolean}
+        sortOrder: {type: integer}
+    CollectionSubmission:
+      type: object
+      required: [id, submitterUserId, submitterDisplayName, values, submittedAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        submitterUserId: {type: string, format: uuid}
+        submitterDisplayName: {type: string}
+        values: {type: object, additionalProperties: {type: string}, description: 仅任务定义内字段；提交人只可读取自己的材料}
+        submittedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    CollectionTask:
+      type: object
+      required: [id, groupId, createdBy, createdByDisplayName, title, description, status, dueAt, submittedCount, memberCount, canManage, fields, submissions]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string, format: uuid}
+        createdBy: {type: string, format: uuid}
+        createdByDisplayName: {type: string}
+        title: {type: string}
+        description: {type: string}
+        status: {type: string, enum: [OPEN, CLOSED, EXPIRED]}
+        dueAt: {type: string, format: date-time}
+        closedAt: {type: [string, 'null'], format: date-time}
+        submittedCount: {type: integer, description: 历史累计提交人数，可能包含已离群成员}
+        memberCount: {type: integer, description: 当前群成员数，不等同于原任务名单}
+        canManage: {type: boolean}
+        mySubmission:
+          anyOf:
+            - {$ref: '#/components/schemas/CollectionSubmission'}
+            - {type: 'null'}
+        fields: {type: array, items: {$ref: '#/components/schemas/CollectionField'}}
+        submissions: {type: array, items: {$ref: '#/components/schemas/CollectionSubmission'}, description: 仅当前群主/管理员返回明细，普通成员恒为空}
+    CollectionSubmissionRequest:
+      type: object
+      required: [values]
+      properties:
+        values:
+          type: object
+          minProperties: 1
+          maxProperties: 20
+          propertyNames: {type: string, minLength: 1, maxLength: 80}
+          additionalProperties: {type: string, maxLength: 4000, description: LONG_TEXT 最多 4000 字，其余类型最多 500 字；NUMBER 为十进制数，DATE 为有效 ISO 日期}
+    BusinessSpaceMemberInvitation:
+      type: object
+      required: [userIds]
+      properties:
+        userIds:
+          type: array
+          minItems: 1
+          maxItems: 500
+          uniqueItems: true
+          items: {type: string, format: uuid}
+    NotificationPreference:
+      type: object
+      required: [quietHoursEnabled, requestedPreviewEnabled, effectivePreviewEnabled, mutedCategories,
+        enterprisePreviewEnabled, sensitiveScreenCaptureBlocked, dynamicWatermarkEnabled]
+      properties:
+        quietHoursEnabled: {type: boolean}
+        quietStart: {type: [string, 'null'], format: time}
+        quietEnd: {type: [string, 'null'], format: time}
+        requestedPreviewEnabled: {type: boolean}
+        effectivePreviewEnabled: {type: boolean, readOnly: true}
+        mutedCategories:
+          type: array
+          uniqueItems: true
+          items: {type: string, enum: [MESSAGE, GROUP, APPROVAL, FILE, ATTENDANCE]}
+        enterprisePreviewEnabled: {type: boolean, readOnly: true}
+        sensitiveScreenCaptureBlocked: {type: boolean, readOnly: true}
+        dynamicWatermarkEnabled: {type: boolean, readOnly: true}
+    NotificationPreferenceRequest:
+      type: object
+      required: [quietHoursEnabled, previewEnabled, mutedCategories]
+      properties:
+        quietHoursEnabled: {type: boolean}
+        quietStart: {type: [string, 'null'], format: time}
+        quietEnd: {type: [string, 'null'], format: time}
+        previewEnabled: {type: boolean}
+        mutedCategories:
+          type: array
+          uniqueItems: true
+          items: {type: string, enum: [MESSAGE, GROUP, APPROVAL, FILE, ATTENDANCE]}
+    MessagePolicyRequest:
+      type: object
+      required: [recallMinutes, editEnabled, editMinutes, retentionDays, notificationPreviewEnabled,
+        sensitiveScreenCaptureBlocked, dynamicWatermarkEnabled, confirmation]
+      properties:
+        recallMinutes: {type: integer, minimum: 1, maximum: 1440}
+        editEnabled: {type: boolean}
+        editMinutes: {type: integer, minimum: 1, maximum: 1440}
+        retentionDays: {type: integer, minimum: 30, maximum: 3650}
+        notificationPreviewEnabled: {type: boolean}
+        sensitiveScreenCaptureBlocked: {type: boolean}
+        dynamicWatermarkEnabled: {type: boolean}
+        confirmation: {type: string, const: CONFIRM_PRIVACY_POLICY}
+    MessageForwardRequest:
+      type: object
+      required: [sourceType, sourceConversationId, messageIds, targetType, targetConversationId, clientMessageId, mode]
+      properties:
+        sourceType: {type: string, enum: [DIRECT, GROUP]}
+        sourceConversationId: {type: string, format: uuid}
+        messageIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items: {type: string, format: uuid}
+        targetType: {type: string, enum: [DIRECT, GROUP]}
+        targetConversationId: {type: string, format: uuid}
+        clientMessageId: {type: string, format: uuid}
+        mode: {type: string, enum: [SINGLE, MERGED]}
+    MessageForwardResult:
+      type: object
+      required: [messageId, sourceCount, mode]
+      properties:
+        messageId: {type: string, format: uuid}
+        sourceCount: {type: integer, minimum: 1, maximum: 50}
+        mode: {type: string, enum: [SINGLE, MERGED]}
+    RtcCreateCallRequest:
+      type: object
+      required: [conversationId, idempotencyKey]
+      properties:
+        conversationId: {type: string, format: uuid}
+        mediaKind: {type: string, enum: [AUDIO, VIDEO], default: AUDIO}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    RtcTenantPolicyUpdate:
+      type: object
+      required: [enabled, mediaEnabled, audioEnabled, videoEnabled, qualityTelemetryEnabled, weakNetworkAudioFirst, allowedMemberType, maxConcurrentCalls, maxConcurrentVideoCalls, ringTimeoutSeconds, reconnectTimeoutSeconds, reason, confirmation, idempotencyKey]
+      properties:
+        enabled: {type: boolean}
+        mediaEnabled: {type: boolean}
+        audioEnabled: {type: boolean}
+        videoEnabled: {type: boolean}
+        qualityTelemetryEnabled: {type: boolean}
+        weakNetworkAudioFirst: {type: boolean}
+        allowedMemberType: {type: string, enum: [INTERNAL_ONLY, ALL_MEMBERS]}
+        maxConcurrentCalls: {type: integer, minimum: 1, maximum: 1000}
+        maxConcurrentVideoCalls: {type: integer, minimum: 1, maximum: 200}
+        ringTimeoutSeconds: {type: integer, minimum: 10, maximum: 120}
+        reconnectTimeoutSeconds: {type: integer, minimum: 5, maximum: 120}
+        reason: {type: string, minLength: 2, maxLength: 500}
+        confirmation: {type: string, const: CONFIRM_RTC_POLICY_CHANGE}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    LifecycleTransitionRequest:
+      type: object
+      required: [action, reason, confirmation]
+      properties:
+        action: {type: string, enum: [FREEZE, DEACTIVATE, RESTORE, TERMINATE]}
+        reason: {type: string, minLength: 2, maxLength: 500}
+        confirmation: {type: string, maxLength: 40, description: 动作对应的固定确认词}
+        idempotencyKey: {type: [string, 'null'], minLength: 1, maxLength: 120, description: 移动管理端必填；旧客户端兼容可省略}
+    LifecycleUser:
+      type: object
+      required: [id, username, displayName, status, role, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        username: {type: string}
+        displayName: {type: string}
+        status: {type: string}
+        role: {type: string}
+        updatedAt: {type: string, format: date-time}
+    RtcCommandRequest:
+      type: object
+      required: [expectedVersion, idempotencyKey]
+      properties:
+        expectedVersion: {type: integer, minimum: 1}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+        reason: {type: string, minLength: 1, maxLength: 120}
+    RtcCall:
+      type: object
+      required: [id, tenantId, conversationId, initiatorUserId, calleeUserId, initiatorDeviceId, state, version, sequence, createdAt, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        tenantId: {type: string, format: uuid}
+        conversationId: {type: string, format: uuid}
+        initiatorUserId: {type: string, format: uuid}
+        calleeUserId: {type: string, format: uuid}
+        initiatorDeviceId: {type: string, format: uuid}
+        acceptedDeviceId: {type: [string, 'null'], format: uuid}
+        mediaKind: {type: string, enum: [AUDIO, VIDEO]}
+        state: {type: string, enum: [INVITING, RINGING, CONNECTING, CONNECTED, RECONNECTING, REJECTED, CANCELLED, BUSY, TIMED_OUT, ENDED, FAILED]}
+        endReason: {type: [string, 'null']}
+        version: {type: integer, minimum: 1}
+        sequence: {type: integer, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+    RtcMeetingCommand:
+      type: object
+      required: [expectedVersion, idempotencyKey]
+      properties:
+        expectedVersion: {type: integer, format: int64, minimum: 1}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    RtcMeetingConfirmCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingCommand'}
+        - {type: object, required: [confirmation], properties: {confirmation: {type: string, const: END_MEETING}}}
+    RtcMeetingTargetCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingCommand'}
+        - {type: object, required: [userId], properties: {userId: {type: string, format: uuid}}}
+    RtcMeetingGovernCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingTargetCommand'}
+        - {type: object, required: [action], properties: {action: {type: string, enum: [MUTE, ALLOW_SPEAKING, DENY_SPEAKING, REMOVE, MAKE_CO_HOST, MAKE_HOST]}}}
+    RtcMeetingLockCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingCommand'}
+        - {type: object, required: [locked], properties: {locked: {type: boolean}}}
+    RtcMeetingScreenCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingCommand'}
+        - {type: object, required: [enabled, privacyAcknowledged], properties: {enabled: {type: boolean}, privacyAcknowledged: {type: boolean}}}
+    RtcMeetingMediaCommand:
+      type: object
+      required: [mediaKind, idempotencyKey]
+      properties:
+        mediaKind: {type: string, enum: [AUDIO, VIDEO]}
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    RtcMeetingSelfMediaCommand:
+      allOf:
+        - {$ref: '#/components/schemas/RtcMeetingCommand'}
+        - type: object
+          required: [microphoneMuted, cameraEnabled]
+          properties:
+            microphoneMuted: {type: boolean}
+            cameraEnabled: {type: boolean}
+    IdempotentRequest:
+      type: object
+      required: [idempotencyKey]
+      properties:
+        idempotencyKey: {type: string, minLength: 1, maxLength: 120}
     ApiError:
       type: object
       required: [code, message, timestamp, violations]
@@ -120,6 +2171,15 @@ components:
         timestamp: {type: string, format: date-time}
         violations: {type: array, items: {type: object}}
   responses:
+    GroupPoll:
+      description: 当前授权下的投票及本人选择；选项票数遵循结果可见规则。
+      content:
+        application/json: {schema: {$ref: '#/components/schemas/GroupPoll'}}
+    MessageContext:
+      description: 从目标前最多 30 条可见记录开始，跨过已清理的序号空洞，升序返回含目标在内至多 61 条消息；已撤回消息不返回正文。可用首尾消息 ID 继续定位，不写已读游标。
+      content:
+        application/json:
+          schema: {type: array, minItems: 1, maxItems: 61, items: {$ref: '#/components/schemas/ChatMessage'}}
     BadRequest:
       description: 请求格式或参数错误
       content:

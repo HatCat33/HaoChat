@@ -1,0 +1,27 @@
+{
+  "title": "HaoChat private deployment operations",
+  "schemaVersion": 39,
+  "editable": false,
+  "tags": ["haochat", "operations", "read-only"],
+  "annotations": {"list": []},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "API request latency p50 p95 p99", "targets": [
+      {"expr": "histogram_quantile(0.50, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))", "legendFormat": "p50"},
+      {"expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))", "legendFormat": "p95"},
+      {"expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))", "legendFormat": "p99"}]},
+    {"id": 2, "type": "timeseries", "title": "API 5xx and bounded subsystem errors", "targets": [
+      {"expr": "sum(rate(http_server_requests_seconds_count{status=~\"5..\"}[5m]))", "legendFormat": "HTTP 5xx"},
+      {"expr": "sum by (subsystem) (rate(haochat_api_errors_total{outcome=\"server_error\"}[5m]))", "legendFormat": "{{subsystem}}"}]},
+    {"id": 3, "type": "timeseries", "title": "Database pool", "targets": [
+      {"expr": "hikaricp_connections_active", "legendFormat": "active"},
+      {"expr": "hikaricp_connections_max", "legendFormat": "max"}]},
+    {"id": 4, "type": "timeseries", "title": "Realtime and Webhook backlog", "targets": [
+      {"expr": "haochat_realtime_outbox_pending", "legendFormat": "outbox pending"},
+      {"expr": "haochat_webhook_retry_pending", "legendFormat": "webhook retry"},
+      {"expr": "haochat_webhook_dead_letter_total", "legendFormat": "dead letter"}]},
+    {"id": 5, "type": "stat", "title": "Backup age seconds", "targets": [{"expr": "haochat_backup_age_seconds"}]},
+    {"id": 6, "type": "timeseries", "title": "RTC and meeting control failures", "targets": [{"expr": "haochat_rtc_control_failures"}]}
+  ],
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "30s"
+}

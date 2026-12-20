@@ -13,6 +13,7 @@ spring:
     redis:
       host: ${HAOCHAT_REDIS_HOST:localhost}
       port: ${HAOCHAT_REDIS_PORT:6379}
+      password: ${HAOCHAT_REDIS_PASSWORD:}
       timeout: 2s
   flyway:
     enabled: true
@@ -26,6 +27,7 @@ spring:
 
 server:
   shutdown: graceful
+  forward-headers-strategy: ${HAOCHAT_FORWARD_HEADERS_STRATEGY:NATIVE}
   error:
     include-message: never
     include-stacktrace: never
@@ -34,12 +36,19 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       probes:
         enabled: true
       show-details: never
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db,redis,haochatStorage
+        startup:
+          include: startupState
   health:
     redis:
       enabled: true
@@ -49,6 +58,38 @@ logging:
     console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} level=%-5level service=${spring.application.name} requestId=%X{requestId:-none} logger=%logger{36} message=%msg%n"
 
 haochat:
+  environment: ${HAOCHAT_ENVIRONMENT:development}
+  test-tunnel:
+    enabled: ${HAOCHAT_TEST_TUNNEL_ENABLED:false}
+  public-base-url: ${HAOCHAT_PUBLIC_BASE_URL:http://127.0.0.1:8080}
+  trusted-proxy-hops: ${HAOCHAT_TRUSTED_PROXY_HOPS:0}
+  metrics:
+    token: ${HAOCHAT_METRICS_TOKEN:}
+  files:
+    storage-path: ${HAOCHAT_FILES_STORAGE_PATH:target/haochat-files}
+  operations:
+    backup-marker-path: ${HAOCHAT_BACKUP_MARKER_PATH:target/operations/last-backup-epoch}
+  open-platform:
+    rate-limit:
+      backend: ${HAOCHAT_OPEN_PLATFORM_RATE_LIMIT_BACKEND:redis}
+    webhooks:
+      enabled: ${HAOCHAT_OPEN_PLATFORM_WEBHOOKS_ENABLED:false}
+      signing-master-key: ${HAOCHAT_OPEN_PLATFORM_SIGNING_MASTER_KEY:}
+      timeout: ${HAOCHAT_OPEN_PLATFORM_WEBHOOK_TIMEOUT:PT5S}
+      poll-delay: ${HAOCHAT_OPEN_PLATFORM_WEBHOOK_POLL_DELAY_MS:1000}
+  rtc:
+    enabled: ${HAOCHAT_RTC_ENABLED:false}
+    adapter: ${HAOCHAT_RTC_ADAPTER:disabled}
+    stun-urls: ${HAOCHAT_RTC_STUN_URLS:}
+    turn-urls: ${HAOCHAT_RTC_TURN_URLS:}
+    turn-shared-secret: ${HAOCHAT_RTC_TURN_SHARED_SECRET:}
+    credential-ttl-seconds: ${HAOCHAT_RTC_CREDENTIAL_TTL_SECONDS:600}
+    signaling-contract-version: ${HAOCHAT_RTC_SIGNALING_VERSION:v1}
+    meeting-adapter: ${HAOCHAT_RTC_MEETING_ADAPTER:disabled}
+  documents:
+    office-adapter: ${HAOCHAT_DOCUMENT_OFFICE_ADAPTER:disabled}
+    office-endpoint: ${HAOCHAT_DOCUMENT_OFFICE_ENDPOINT:}
+    office-callback-secret: ${HAOCHAT_DOCUMENT_OFFICE_CALLBACK_SECRET:}
   security:
     rate-limit:
       enabled: ${HAOCHAT_RATE_LIMIT_ENABLED:true}
@@ -64,5 +105,13 @@ haochat:
     batch-size: ${HAOCHAT_OUTBOX_BATCH_SIZE:100}
     lock-duration: ${HAOCHAT_OUTBOX_LOCK_DURATION:PT30S}
   identity:
+    bootstrap-enabled: ${HAOCHAT_BOOTSTRAP_ENABLED:true}
     bootstrap-token: ${HAOCHAT_BOOTSTRAP_TOKEN:}
+    device-code-webhook-url: ${HAOCHAT_DEVICE_CODE_WEBHOOK_URL:}
+    device-code-webhook-token: ${HAOCHAT_DEVICE_CODE_WEBHOOK_TOKEN:}
     local-review-device-code-enabled: ${HAOCHAT_LOCAL_REVIEW_DEVICE_CODE_ENABLED:false}
+    verification:
+      local-review-enabled: ${HAOCHAT_LOCAL_REVIEW_VERIFICATION_CODE_ENABLED:false}
+      email-webhook-url: ${HAOCHAT_EMAIL_CODE_WEBHOOK_URL:}
+      phone-webhook-url: ${HAOCHAT_PHONE_CODE_WEBHOOK_URL:}
+      webhook-bearer-token: ${HAOCHAT_VERIFICATION_WEBHOOK_TOKEN:}

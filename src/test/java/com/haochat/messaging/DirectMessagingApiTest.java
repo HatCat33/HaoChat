@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -83,6 +84,7 @@ class DirectMessagingApiTest {
         jdbc.execute("DELETE FROM departments");
         jdbc.execute("DELETE FROM audit_events");
         jdbc.execute("DELETE FROM auth_sessions");
+        jdbc.execute("DELETE FROM identity_verification_challenges");
         jdbc.execute("DELETE FROM invitations");
         jdbc.execute("DELETE FROM users");
         jdbc.execute("DELETE FROM login_attempts");
@@ -90,24 +92,28 @@ class DirectMessagingApiTest {
     }
 
     @Test
-    void collaborationFlowProtectsReferencesHistoryFavoritesAndImportantConfirmations() throws Exception {
+    void collaborationFlowProtectsReferencesHistoryAndFavoritesAndRejectsForcedDirectDelivery() throws Exception {
         Accounts accounts = accounts("api-collaboration-flow");
         String conversation = mockMvc.perform(post("/api/v1/messaging/conversations")
                         .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("peerUserId", accounts.memberId()))))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         String conversationId = objectMapper.readTree(conversation).get("id").asText();
-        String sent = mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+        mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
                         .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "需确认的重要原文",
                                 "important", true))))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.important").value(true))
+                .andExpect(status().isForbidden());
+        String sent = mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "普通协作原文"))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.important").value(false))
                 .andReturn().getResponse().getContentAsString();
         String messageId = objectMapper.readTree(sent).get("id").asText();
 
         mockMvc.perform(post("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}/confirm",
                         conversationId, messageId).header("Authorization", bearer(accounts.adminToken())))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isConflict());
 
         mockMvc.perform(post("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}/favorite",
                         conversationId, messageId).header("Authorization", bearer(accounts.memberToken())))
@@ -117,7 +123,7 @@ class DirectMessagingApiTest {
                 .andExpect(status().isNoContent());
         mockMvc.perform(get("/api/v1/messaging/favorites").header("Authorization", bearer(accounts.memberToken())))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].content").value("需确认的重要原文"));
+                .andExpect(jsonPath("$[0].content").value("普通协作原文"));
 
         mockMvc.perform(patch("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}",
                         conversationId, messageId).header("Authorization", bearer(accounts.memberToken()))
@@ -125,11 +131,7 @@ class DirectMessagingApiTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}/confirm",
                         conversationId, messageId).header("Authorization", bearer(accounts.memberToken())))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.confirmedByMe").value(true));
-        mockMvc.perform(get("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}/confirmations",
-                        conversationId, messageId).header("Authorization", bearer(accounts.adminToken())))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.confirmedCount").value(1))
-                .andExpect(jsonPath("$.pendingUserIds.length()").value(0));
+                .andExpect(status().isConflict());
 
         mockMvc.perform(patch("/api/v1/messaging/conversations/{conversationId}/messages/{messageId}",
                         conversationId, messageId).header("Authorization", bearer(accounts.adminToken()))
@@ -204,6 +206,44 @@ class DirectMessagingApiTest {
                         .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "x".repeat(4001)))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("REQUEST_VALIDATION_FAILED"));
+    }
+
+    @Test
+    void externalBlacklistRejectsNewMessagesButPreservesHistory() throws Exception {
+        Accounts accounts = accounts("api-message-blacklist");
+        mockMvc.perform(put("/api/v1/organization/members/{userId}/classification", accounts.memberId())
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"memberType\":\"EXTERNAL\",\"externalOrganization\":\"供应商乙\"}"))
+                .andExpect(status().isOk());
+        String conversation = mockMvc.perform(post("/api/v1/messaging/conversations")
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("peerUserId", accounts.memberId()))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String conversationId = objectMapper.readTree(conversation).get("id").asText();
+        mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "拉黑前合规记录"))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(put("/api/v1/organization/contacts/{userId}/preference", accounts.memberId())
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"favorite\":false,\"blocked\":true}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.blocked").value(true));
+        mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(accounts.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "应拒绝"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(accounts.memberToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "反向也拒绝"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/messaging/conversations/{id}/messages", conversationId)
+                        .header("Authorization", bearer(accounts.memberToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].content").value("拉黑前合规记录"));
+        mockMvc.perform(get("/api/v1/messaging/conversations").header("Authorization", bearer(accounts.adminToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].peerMemberType").value("EXTERNAL"))
+                .andExpect(jsonPath("$[0].peerExternalOrganization").value("供应商乙"))
+                .andExpect(jsonPath("$[0].peerBlocked").value(true));
     }
 
     @Test
@@ -295,8 +335,65 @@ class DirectMessagingApiTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(body).contains("企业代码", "current-password", "bubble.textContent=message.content",
                         "sessionStorage", "while(true)", "device-challenges", "verifyDeviceButton",
-                        "新设备验证码", "deviceVerificationCode').onkeydown")
+                        "新设备验证码", "deviceVerificationCode').onkeydown", "message.messageType==='VOICE'",
+                        "Web 不提供录音", "authorizedFileBlob({id:message.fileId},'PREVIEW')",
+                        "function stopVoicePlayback()", "URL.revokeObjectURL", "stopVoicePlayback();state.active")
                 .doesNotContain("localStorage", "Bearer eyJ", "accessToken value=");
+    }
+
+    @Test
+    void messageContextIsTenantBoundAndDoesNotReadTheConversation() throws Exception {
+        Accounts local = accounts("context-direct");
+        Accounts foreign = accounts("context-foreign");
+        String conversation = mockMvc.perform(post("/api/v1/messaging/conversations")
+                        .header("Authorization", bearer(local.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("peerUserId", local.memberId()))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = objectMapper.readTree(conversation).get("id").asText();
+        String sent = mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages", id)
+                        .header("Authorization", bearer(local.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("clientMessageId", UUID.randomUUID(), "content", "定位测试"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String message = objectMapper.readTree(sent).get("id").asText();
+        String path = "/api/v1/messaging/conversations/{id}/messages/{messageId}/context";
+        mockMvc.perform(get(path, id, message).header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(message));
+        mockMvc.perform(get(path, id, message).header("Authorization", bearer(foreign.memberToken())))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(path, id, UUID.randomUUID()).header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/messaging/search").param("conversationId", id).param("query", "定位")
+                        .header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].messageId").value(message));
+        mockMvc.perform(get("/api/v1/messaging/search").param("conversationId", id).param("query", "定位")
+                        .header("Authorization", bearer(foreign.memberToken())))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/v1/messaging/conversations/{id}/messages/{message}/favorite", id, message)
+                        .header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/messaging/favorites").param("conversationId", id)
+                        .header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].messageId").value(message));
+        mockMvc.perform(get("/api/v1/messaging/favorites").param("conversationId", id)
+                        .header("Authorization", bearer(foreign.memberToken())))
+                .andExpect(status().isNotFound());
+        jdbc.update("""
+                INSERT INTO direct_messages(id, tenant_id, conversation_id, sender_user_id, client_message_id,
+                    sequence, message_type, content)
+                SELECT gen_random_uuid(), tenant_id, conversation_id, sender_user_id, gen_random_uuid(),
+                    n, 'TEXT', 'fixture'
+                FROM direct_messages CROSS JOIN generate_series(2, 10101) AS n
+                WHERE id=? AND n NOT BETWEEN 9900 AND 9999
+                """, UUID.fromString(message));
+        UUID anchor = jdbc.queryForObject("SELECT id FROM direct_messages WHERE conversation_id=? AND sequence=10000",
+                UUID.class, UUID.fromString(id));
+        mockMvc.perform(get(path, id, anchor).header("Authorization", bearer(local.memberToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(61))
+                .andExpect(jsonPath("$[0].sequence").value(9870))
+                .andExpect(jsonPath("$[30].id").value(anchor.toString()))
+                .andExpect(jsonPath("$[60].sequence").value(10030));
+        assertThat(jdbc.queryForObject("SELECT last_read_sequence FROM direct_conversation_members "
+                + "WHERE conversation_id=? AND user_id=?", Long.class, UUID.fromString(id), local.memberId())).isZero();
     }
 
     private void assertThatThrownByTicketReuse(StandardWebSocketClient client, String ticket) {

@@ -47,7 +47,7 @@ public class RealtimeOutboxStore {
                 UPDATE realtime_outbox_events
                 SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP,
                     locked_by = NULL, locked_until = NULL, last_failure_code = NULL
-                WHERE id = ? AND status = 'PROCESSING' AND locked_by = ?
+                WHERE id = ? AND status = 'PROCESSING' AND locked_by = ? AND locked_until > clock_timestamp()
                 """, eventId, instanceId) == 1;
     }
 
@@ -56,7 +56,7 @@ public class RealtimeOutboxStore {
                 UPDATE realtime_outbox_events
                 SET status = 'PENDING', attempt_count = attempt_count + 1, next_attempt_at = ?,
                     locked_by = NULL, locked_until = NULL, last_failure_code = ?
-                WHERE id = ? AND status = 'PROCESSING' AND locked_by = ?
+                WHERE id = ? AND status = 'PROCESSING' AND locked_by = ? AND locked_until > clock_timestamp()
                 """, java.sql.Timestamp.from(nextAttemptAt), failureCode, eventId, instanceId) == 1;
     }
 

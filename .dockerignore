@@ -1,0 +1,16 @@
+.git
+.idea
+.tools
+clients
+docs
+target/*
+!target/haochat-server-0.1.0-SNAPSHOT.jar
+*.log
+*.tar
+*.gz
+*.zip
+*.pem
+*.key
+*.p12
+*.pfx
+.env*

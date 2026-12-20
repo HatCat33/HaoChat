@@ -1,0 +1,67 @@
+groups:
+  - name: haochat-availability
+    rules:
+      - alert: HaoChatApplicationDown
+        expr: up{job="haochat"} == 0
+        for: 2m
+        labels: {severity: critical, runbook: HC-OPS-01}
+        annotations: {summary: "HaoChat metrics endpoint unavailable"}
+      - alert: HaoChatApiErrorRateHigh
+        expr: sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 1) > 0.02
+        for: 10m
+        labels: {severity: critical, runbook: HC-OPS-02}
+        annotations: {summary: "API 5xx rate exceeds 2 percent"}
+      - alert: HaoChatApiP95LatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: warning, runbook: HC-OPS-03}
+        annotations: {summary: "API p95 latency exceeds one second"}
+  - name: haochat-dependencies
+    rules:
+      - alert: HaoChatDatabasePoolNearCapacity
+        expr: hikaricp_connections_active / clamp_min(hikaricp_connections_max, 1) > 0.85
+        for: 10m
+        labels: {severity: warning, runbook: HC-OPS-04}
+        annotations: {summary: "Database connection pool usage exceeds 85 percent"}
+      - alert: HaoChatDatabasePoolTimeouts
+        expr: increase(hikaricp_connections_timeout_total[5m]) > 0
+        for: 1m
+        labels: {severity: critical, runbook: HC-OPS-04}
+        annotations: {summary: "Database connection acquisition timed out"}
+      - alert: HaoChatDependencyUnavailable
+        expr: haochat_dependency_up == 0
+        for: 2m
+        labels: {severity: critical, runbook: HC-OPS-05}
+        annotations: {summary: "A required database or Redis dependency is unavailable"}
+  - name: haochat-reliability
+    rules:
+      - alert: HaoChatRealtimeOutboxBacklog
+        expr: haochat_realtime_outbox_pending > 1000 or haochat_realtime_outbox_retrying > 100
+        for: 10m
+        labels: {severity: warning, runbook: HC-OPS-06}
+        annotations: {summary: "Realtime outbox backlog is sustained"}
+      - alert: HaoChatFileDocumentErrors
+        expr: sum(increase(haochat_api_errors_total{subsystem="file_document",outcome="server_error"}[10m])) > 5
+        for: 5m
+        labels: {severity: warning, runbook: HC-OPS-07}
+        annotations: {summary: "File or document server failures increased"}
+      - alert: HaoChatWebhookRetries
+        expr: haochat_webhook_retry_pending > 20
+        for: 15m
+        labels: {severity: warning, runbook: HC-OPS-08}
+        annotations: {summary: "Webhook retries are accumulating"}
+      - alert: HaoChatWebhookDeadLetters
+        expr: haochat_webhook_dead_letter_total > 0
+        for: 5m
+        labels: {severity: critical, runbook: HC-OPS-08}
+        annotations: {summary: "Webhook dead letters require review"}
+      - alert: HaoChatRtcControlFailures
+        expr: haochat_rtc_control_failures > 5
+        for: 5m
+        labels: {severity: warning, runbook: HC-OPS-09}
+        annotations: {summary: "RTC or meeting control failures increased"}
+      - alert: HaoChatBackupMissingOrStale
+        expr: absent(haochat_backup_age_seconds) or haochat_backup_age_seconds > 90000
+        for: 15m
+        labels: {severity: critical, runbook: HC-OPS-10}
+        annotations: {summary: "Verified backup is missing or older than 25 hours"}

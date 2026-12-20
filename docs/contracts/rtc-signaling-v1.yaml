@@ -1,0 +1,78 @@
+version: rtc.signaling.v1
+transport: existing-haochat-realtime-outbox-websocket
+security:
+  websocketAuthentication: short-lived-one-time-ticket
+  forbiddenFields: [accessToken, refreshToken, turnSharedSecret, password, privateKey]
+envelope:
+  required: [contractVersion, eventId, callId, sequence, idempotencyKey, type, actorUserId, occurredAt, expiresAt, payload]
+  properties:
+    contractVersion: {const: rtc.signaling.v1}
+    eventId: {type: string, format: uuid}
+    callId: {type: string, format: uuid}
+    sequence: {type: integer, minimum: 1}
+    idempotencyKey: {type: string, minLength: 1, maxLength: 120}
+    type: {enum: [OFFER, ANSWER, ICE_CANDIDATE, ICE_COMPLETE]}
+    actorUserId: {type: string, format: uuid}
+    occurredAt: {type: string, format: date-time}
+    expiresAt: {type: string, format: date-time, maximumLifetimeSeconds: 120}
+    payload: {type: object, maxSerializedBytes: 65536}
+callEvents:
+  eventTypePrefix: rtc.call.
+  payloadRequired: [contractVersion, callId, conversationId, mediaKind, state, version, sequence, initiatorUserId, calleeUserId, expiresAt]
+meetingEvents:
+  contractVersion: rtc.meeting.v1
+  eventTypePrefix: rtc.meeting.
+  envelopeRequired: [contractVersion, eventId, tenantId, meetingId, groupId, type, version, sequence, occurredAt, expiresAt, traceId, payload]
+  properties:
+    contractVersion: {const: rtc.meeting.v1}
+    eventId: {type: string, format: uuid}
+    tenantId: {type: string, format: uuid, deliveryOnly: true}
+    meetingId: {type: string, format: uuid}
+    groupId: {type: string, format: uuid}
+    type:
+      enum: [CREATE, INVITE, JOIN, LEAVE, END, MUTE, ALLOW_SPEAKING, DENY_SPEAKING, REMOVE, MAKE_CO_HOST, MAKE_HOST, LOCK, UNLOCK, SELF_MEDIA, SCREEN_SHARE_START, SCREEN_SHARE_STOP]
+    version: {type: integer, minimum: 1}
+    sequence: {type: integer, minimum: 1}
+    occurredAt: {type: string, format: date-time}
+    expiresAt: {type: string, format: date-time}
+    traceId: {type: string, minLength: 1, maxLength: 100}
+    requestId: {type: [string, 'null'], maxLength: 100}
+    payload: {type: object, description: Metadata only; never carries audio, video, screen pixels, credentials, SDP, or ICE candidates.}
+  idempotencyScope: tenant-actorUser-idempotencyKey
+  duplicateResult: original-persisted-meeting-snapshot
+  ordering:
+    meetingVersion: strictly-increasing-per-accepted-command
+    meetingEventSequence: strictly-increasing-per-meeting
+    duplicateOrOlderEvent: ignore
+    gapDetected: suspend-derived-state-and-fetch-rest-snapshot
+  recovery:
+    snapshotEndpoint: GET /api/v1/rtc/meetings/{meetingId}
+    listEndpoint: GET /api/v1/rtc/meetings?groupId={groupId}
+    rule: REST snapshot is authoritative; clients resume only after applying a snapshot at or above the last observed version.
+  multiDevice:
+    participantIdentity: tenantId-userId
+    activeMediaIdentity: tenantId-userId-activeDeviceId
+    deviceSwitch: newer accepted JOIN replaces activeDeviceId without consuming another capacity slot
+  offline:
+    websocketIsNotSourceOfTruth: true
+    expiredEvents: recover-from-rest-snapshot
+    removedParticipantRejoin: reject-409-RTC_MEETING_REMOVED
+  compatibility:
+    unknownEventType: ignore-and-refresh-snapshot-if-state-is-needed
+    clientsWithoutMeetingSupport: continue messaging-and-one-to-one-rtc
+  screenShareContentInEvents: false
+ordering:
+  callVersion: strictly-increasing
+  callEventSequence: strictly-increasing
+  signalSequence: strictly-increasing-per-sender-device
+  staleExpectedVersion: reject-409-RTC_VERSION_CONFLICT
+  expiredSignal: reject-410-RTC_SIGNAL_EXPIRED
+idempotency:
+  callCommandScope: tenant-user-idempotencyKey
+  signalScope: tenant-senderUser-idempotencyKey
+  meetingCommandScope: tenant-actorUser-idempotencyKey
+  duplicateResult: original-persisted-result
+privacy:
+  auditStoresSignalBody: false
+  logsSignalBody: false
+  credentialsInCallEvents: false

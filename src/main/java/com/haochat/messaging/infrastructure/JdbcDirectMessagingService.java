@@ -14,6 +14,7 @@ import com.haochat.messaging.api.DirectMessageCollaboration.MessageSnapshot;
 import com.haochat.identity.AuthPrincipal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.time.Instant;
 import org.springframework.http.HttpStatus;
@@ -52,6 +53,7 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不能与自己创建单聊");
         }
         requireActiveUser(actor.tenantId(), peerUserId);
+        requireContactAllowed(actor.tenantId(), actor.userId(), peerUserId);
         UUID low = actor.userId().compareTo(peerUserId) < 0 ? actor.userId() : peerUserId;
         UUID high = actor.userId().compareTo(peerUserId) < 0 ? peerUserId : actor.userId();
         UUID proposedConversationId = UUID.randomUUID();
@@ -77,7 +79,13 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         return jdbc.query("""
                 SELECT c.id, c.last_sequence, m.last_read_sequence,
                        peer.id peer_user_id, peer.display_name peer_display_name,
-                       latest.content latest_content, latest.created_at latest_created_at,
+                       peer.member_type peer_member_type, peer.external_organization peer_external_organization,
+                       EXISTS(SELECT 1 FROM contact_preferences cp
+                           WHERE cp.tenant_id = c.tenant_id AND cp.blocked = TRUE
+                             AND ((cp.owner_user_id = m.user_id AND cp.contact_user_id = peer.id)
+                               OR (cp.owner_user_id = peer.id AND cp.contact_user_id = m.user_id))) peer_blocked,
+                       latest.content latest_content, latest.message_type latest_message_type,
+                       latest.created_at latest_created_at,
                        COALESCE(pref.pinned, FALSE) pinned, COALESCE(pref.muted, FALSE) muted,
                        COALESCE(pref.draft, '') draft
                 FROM direct_conversation_members m
@@ -86,7 +94,8 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                     AND peer.id = CASE WHEN c.participant_low_id = m.user_id
                                       THEN c.participant_high_id ELSE c.participant_low_id END
                 LEFT JOIN LATERAL (
-                    SELECT COALESCE(content, '[文件]') content, created_at FROM direct_messages
+                    SELECT CASE message_type WHEN 'TEXT' THEN content WHEN 'VOICE' THEN '[语音]'
+                               ELSE '[文件]' END content, message_type, created_at FROM direct_messages
                     WHERE conversation_id = c.id ORDER BY sequence DESC LIMIT 1
                 ) latest ON TRUE
                 LEFT JOIN conversation_preferences pref ON pref.tenant_id = m.tenant_id
@@ -102,7 +111,9 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                         rs.getString("latest_content"),
                         rs.getTimestamp("latest_created_at") == null ? null
                                 : rs.getTimestamp("latest_created_at").toInstant(),
-                        rs.getBoolean("pinned"), rs.getBoolean("muted"), rs.getString("draft")),
+                        rs.getBoolean("pinned"), rs.getBoolean("muted"), rs.getString("draft"),
+                        rs.getString("peer_member_type"), rs.getString("peer_external_organization"),
+                        rs.getBoolean("peer_blocked")),
                 actor.tenantId(), actor.userId());
     }
 
@@ -126,24 +137,30 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         requireMember(actor, conversationId);
         int safeLimit = Math.max(1, Math.min(limit, 200));
         return jdbc.query("""
-                SELECT id, conversation_id, sender_user_id, client_message_id, sequence, message_type, content,
-                       file_id, reply_to_message_id, important, edited_at, recalled_at, created_at
+                SELECT id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence, message_type,
+                       content, file_id, voice_duration_seconds, reply_to_message_id, important, edited_at,
+                       recalled_at, created_at
                 FROM direct_messages
                 WHERE tenant_id = ? AND conversation_id = ? AND sequence > ?
                 ORDER BY sequence LIMIT ?
-                """, (rs, row) -> message(rs), actor.tenantId(), conversationId, Math.max(0, afterSequence), safeLimit);
+                """, (rs, row) -> message(rs, actor.userId()), actor.tenantId(), conversationId,
+                Math.max(0, afterSequence), safeLimit);
     }
 
     @Transactional
     public Message send(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, String content,
             String requestId) {
-        return send(actor, conversationId, clientMessageId, content, null, false, requestId);
+        return send(actor, conversationId, clientMessageId, content, null, false, null, requestId);
     }
 
     @Transactional
     public Message send(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, String content,
-            UUID replyToMessageId, boolean important, String requestId) {
+            UUID replyToMessageId, boolean important, String deliveryReason, String requestId) {
         requireMember(actor, conversationId);
+        if (important) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "受控重要通知只能由授权管理员在企业群内发起");
+        }
         if (replyToMessageId != null) requireMessage(actor, conversationId, replyToMessageId);
         List<Message> existing = findByClientMessageId(actor, conversationId, clientMessageId);
         if (!existing.isEmpty()) {
@@ -157,6 +174,7 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         UUID high = (UUID) conversation.get("participant_high_id");
         UUID peerUserId = actor.userId().equals(low) ? high : low;
         requireActiveUser(actor.tenantId(), peerUserId);
+        requireContactAllowed(actor.tenantId(), actor.userId(), peerUserId);
         existing = findByClientMessageId(actor, conversationId, clientMessageId);
         if (!existing.isEmpty()) {
             return existing.getFirst();
@@ -171,18 +189,20 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 """, messageId, actor.tenantId(), conversationId, actor.userId(), clientMessageId, sequence,
                 content.trim(), replyToMessageId, important);
         jdbc.update("UPDATE direct_conversations SET last_sequence = ?, updated_at = CURRENT_TIMESTAMP "
-                + "WHERE id = ?", sequence, conversationId);
+                + "WHERE id = ? AND tenant_id = ?", sequence, conversationId, actor.tenantId());
         jdbc.update("UPDATE direct_conversation_members SET last_read_sequence = ? "
-                + "WHERE conversation_id = ? AND user_id = ?", sequence, conversationId, actor.userId());
+                + "WHERE tenant_id = ? AND conversation_id = ? AND user_id = ?", sequence, actor.tenantId(), conversationId,
+                actor.userId());
         Message message = jdbc.queryForObject("""
-                SELECT id, conversation_id, sender_user_id, client_message_id, sequence, message_type, content,
-                       file_id, reply_to_message_id, important, edited_at, recalled_at, created_at
-                FROM direct_messages WHERE id = ?
-                """, (rs, row) -> message(rs), messageId);
+                SELECT id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence, message_type,
+                       content, file_id, voice_duration_seconds, reply_to_message_id, important, edited_at,
+                       recalled_at, created_at
+                FROM direct_messages WHERE id = ? AND tenant_id = ? AND conversation_id = ?
+                """, (rs, row) -> message(rs, actor.userId()), messageId, actor.tenantId(), conversationId);
         audit(actor, "DIRECT_MESSAGE_SENT", messageId, requestId);
-        realtimePublisher.publish(actor.tenantId(), low, "message.created", message,
+        realtimePublisher.publish(actor.tenantId(), low, "message.created", forViewer(message, low),
                 eventKey("message.created", messageId, low));
-        realtimePublisher.publish(actor.tenantId(), high, "message.created", message,
+        realtimePublisher.publish(actor.tenantId(), high, "message.created", forViewer(message, high),
                 eventKey("message.created", messageId, high));
         return message;
     }
@@ -205,13 +225,15 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 VALUES (?, ?, 'DIRECT', ?, ?, ?, ?)
                 """, UUID.randomUUID(), actor.tenantId(), conversationId, messageId, actor.userId(),
                 current.get("content"));
-        jdbc.update("UPDATE direct_messages SET content = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ?",
-                content.trim(), messageId);
+        jdbc.update("UPDATE direct_messages SET content = ?, edited_at = CURRENT_TIMESTAMP "
+                + "WHERE id = ? AND tenant_id = ? AND conversation_id = ?", content.trim(), messageId,
+                actor.tenantId(), conversationId);
         audit(actor, "DIRECT_MESSAGE_EDITED", messageId, requestId);
         Message edited = requireMessage(actor, conversationId, messageId);
         List<UUID> participants = directParticipantIds(actor, conversationId);
         participants.forEach(userId -> realtimePublisher.publish(actor.tenantId(), userId,
-                "message.updated", edited, eventKey("message.updated", edited.editedAt(), messageId, userId)));
+                "message.updated", forViewer(edited, userId),
+                eventKey("message.updated", edited.editedAt(), messageId, userId)));
         return edited;
     }
 
@@ -223,8 +245,9 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         if (createdAt.plusSeconds(policy.recallMinutes() * 60L).isBefore(Instant.now())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "消息已超过撤回时限");
         }
-        jdbc.update("UPDATE direct_messages SET recalled_at = COALESCE(recalled_at, CURRENT_TIMESTAMP) WHERE id = ?",
-                messageId);
+        jdbc.update("UPDATE direct_messages SET recalled_at = COALESCE(recalled_at, CURRENT_TIMESTAMP) "
+                + "WHERE id = ? AND tenant_id = ? AND conversation_id = ?", messageId, actor.tenantId(),
+                conversationId);
         audit(actor, "DIRECT_MESSAGE_RECALLED", messageId, requestId);
         Message recalled = requireMessage(actor, conversationId, messageId);
         List<UUID> participants = directParticipantIds(actor, conversationId);
@@ -290,7 +313,9 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         return new Confirmation(messageId, peerConfirmed ? 1 : 0, 1, false, pending);
     }
 
-    public List<Favorite> favorites(AuthPrincipal actor, int limit) {
+    @Override
+    public List<Favorite> favorites(AuthPrincipal actor, int limit, UUID conversationId) {
+        if (conversationId != null) requireMember(actor, conversationId);
         int safeLimit = Math.max(1, Math.min(limit, 200));
         return jdbc.query("""
                 SELECT m.id message_id, m.conversation_id, m.sender_user_id, m.message_type, m.file_id,
@@ -300,16 +325,19 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 JOIN direct_conversation_members cm ON cm.tenant_id = m.tenant_id
                     AND cm.conversation_id = m.conversation_id AND cm.user_id = f.user_id
                 WHERE f.tenant_id = ? AND f.user_id = ? AND f.conversation_type = 'DIRECT'
-                ORDER BY f.created_at DESC LIMIT ?
+                  AND m.conversation_id = COALESCE(CAST(? AS uuid), m.conversation_id)
+                ORDER BY f.created_at DESC, m.id DESC LIMIT ?
                 """, (rs, row) -> new Favorite(rs.getObject("message_id", UUID.class),
                         rs.getObject("conversation_id", UUID.class), rs.getObject("sender_user_id", UUID.class),
                         rs.getString("message_type"), rs.getObject("file_id", UUID.class),
                         rs.getTimestamp("recalled_at") == null ? rs.getString("content") : null,
                         rs.getTimestamp("recalled_at") != null, rs.getTimestamp("created_at").toInstant()),
-                actor.tenantId(), actor.userId(), safeLimit);
+                actor.tenantId(), actor.userId(), conversationId, safeLimit);
     }
 
-    public List<SearchHit> search(AuthPrincipal actor, String query, int limit) {
+    @Override
+    public List<SearchHit> search(AuthPrincipal actor, String query, int limit, UUID conversationId) {
+        if (conversationId != null) requireMember(actor, conversationId);
         String keyword = query.trim();
         if (keyword.length() < 2 || keyword.length() > 100) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "搜索关键词长度应为 2 至 100 个字符");
@@ -319,12 +347,13 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 FROM direct_messages m JOIN direct_conversation_members cm
                   ON cm.tenant_id = m.tenant_id AND cm.conversation_id = m.conversation_id
                 WHERE m.tenant_id = ? AND cm.user_id = ? AND m.message_type = 'TEXT'
+                  AND m.conversation_id = COALESCE(CAST(? AS uuid), m.conversation_id)
                   AND m.recalled_at IS NULL AND m.content ILIKE ?
-                ORDER BY m.created_at DESC LIMIT ?
+                ORDER BY m.created_at DESC, m.id DESC LIMIT ?
                 """, (rs, row) -> new SearchHit(rs.getObject("id", UUID.class),
                         rs.getObject("conversation_id", UUID.class), rs.getObject("sender_user_id", UUID.class),
                         rs.getString("content"), rs.getTimestamp("created_at").toInstant()), actor.tenantId(),
-                actor.userId(), "%" + keyword.replace("%", "\\%").replace("_", "\\_") + "%",
+                actor.userId(), conversationId, "%" + keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
                 Math.max(1, Math.min(limit, 100)));
     }
 
@@ -332,7 +361,9 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
     @Transactional
     public int redactExpired(UUID tenantId, Instant cutoff) {
         return jdbc.update("""
-                UPDATE direct_messages SET content = '[已按企业留存策略清理]', recalled_at = CURRENT_TIMESTAMP
+                UPDATE direct_messages
+                SET content = CASE WHEN message_type = 'TEXT' THEN '[已按企业留存策略清理]' ELSE NULL END,
+                    recalled_at = CURRENT_TIMESTAMP
                 WHERE tenant_id = ? AND created_at < ? AND recalled_at IS NULL AND important = FALSE
                   AND NOT EXISTS (SELECT 1 FROM important_message_confirmations c
                     WHERE c.tenant_id = direct_messages.tenant_id AND c.conversation_type = 'DIRECT'
@@ -368,11 +399,15 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
     @Transactional
     public UUID sendForwarded(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, String safeContent,
             String requestId) {
-        return send(actor, conversationId, clientMessageId, safeContent, null, false, requestId).id();
+        return send(actor, conversationId, clientMessageId, safeContent, null, false, null, requestId).id();
     }
 
     private String safeForwardContent(String type, String content) {
-        return "TEXT".equals(type) ? content : "[文件消息，需在原会话按权限访问]";
+        return switch (type) {
+            case "TEXT" -> content;
+            case "VOICE" -> "[语音消息，需在原会话按权限播放]";
+            default -> "[文件消息，需在原会话按权限访问]";
+        };
     }
 
     @Transactional
@@ -395,6 +430,7 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
         UUID high = (UUID) conversation.get("participant_high_id");
         UUID peerUserId = actor.userId().equals(low) ? high : low;
         requireActiveUser(actor.tenantId(), peerUserId);
+        requireContactAllowed(actor.tenantId(), actor.userId(), peerUserId);
         fileAccess.require(actor, fileId, SecureFileAccess.Permission.FORWARD);
         fileAccess.grantFromConversation(actor, fileId, "DIRECT", conversationId, List.of(low, high), requestId);
         long sequence = ((Number) conversation.get("last_sequence")).longValue() + 1;
@@ -405,21 +441,90 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                      message_type, content, file_id)
                 VALUES (?, ?, ?, ?, ?, ?, 'FILE', NULL, ?)
                 """, messageId, actor.tenantId(), conversationId, actor.userId(), clientMessageId, sequence, fileId);
-        jdbc.update("UPDATE direct_conversations SET last_sequence = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                sequence, conversationId);
+        jdbc.update("UPDATE direct_conversations SET last_sequence = ?, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE id = ? AND tenant_id = ?", sequence, conversationId, actor.tenantId());
         jdbc.update("UPDATE direct_conversation_members SET last_read_sequence = ? "
-                + "WHERE conversation_id = ? AND user_id = ?", sequence, conversationId, actor.userId());
+                + "WHERE tenant_id = ? AND conversation_id = ? AND user_id = ?", sequence, actor.tenantId(), conversationId,
+                actor.userId());
         Message message = jdbc.queryForObject("""
-                SELECT id, conversation_id, sender_user_id, client_message_id, sequence, message_type, content,
-                       file_id, reply_to_message_id, important, edited_at, recalled_at, created_at
-                FROM direct_messages WHERE id = ?
-                """, (rs, row) -> message(rs), messageId);
+                SELECT id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence, message_type,
+                       content, file_id, voice_duration_seconds, reply_to_message_id, important, edited_at,
+                       recalled_at, created_at
+                FROM direct_messages WHERE id = ? AND tenant_id = ? AND conversation_id = ?
+                """, (rs, row) -> message(rs, actor.userId()), messageId, actor.tenantId(), conversationId);
         audit(actor, "DIRECT_FILE_MESSAGE_SENT", messageId, requestId);
-        realtimePublisher.publish(actor.tenantId(), low, "message.created", message,
+        realtimePublisher.publish(actor.tenantId(), low, "message.created", forViewer(message, low),
                 eventKey("message.created", messageId, low));
-        realtimePublisher.publish(actor.tenantId(), high, "message.created", message,
+        realtimePublisher.publish(actor.tenantId(), high, "message.created", forViewer(message, high),
                 eventKey("message.created", messageId, high));
         return message;
+    }
+
+    @Transactional
+    public Message sendVoice(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, UUID fileId,
+            int durationSeconds, String requestId) {
+        requireVoiceDuration(durationSeconds);
+        requireMember(actor, conversationId);
+        List<Message> existing = findByClientMessageId(actor, conversationId, clientMessageId);
+        if (!existing.isEmpty()) return existing.getFirst();
+        Map<String, Object> conversation = jdbc.queryForMap("""
+                SELECT last_sequence, participant_low_id, participant_high_id
+                FROM direct_conversations WHERE id = ? AND tenant_id = ? FOR UPDATE
+                """, conversationId, actor.tenantId());
+        existing = findByClientMessageId(actor, conversationId, clientMessageId);
+        if (!existing.isEmpty()) return existing.getFirst();
+        UUID low = (UUID) conversation.get("participant_low_id");
+        UUID high = (UUID) conversation.get("participant_high_id");
+        UUID peerUserId = actor.userId().equals(low) ? high : low;
+        requireActiveUser(actor.tenantId(), peerUserId);
+        requireContactAllowed(actor.tenantId(), actor.userId(), peerUserId);
+        SecureFileAccess.FileDescriptor file = fileAccess.require(actor, fileId, SecureFileAccess.Permission.FORWARD);
+        requireVoiceFile(file);
+        fileAccess.grantFromConversation(actor, fileId, "DIRECT", conversationId, List.of(low, high), requestId);
+        long sequence = ((Number) conversation.get("last_sequence")).longValue() + 1;
+        UUID messageId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO direct_messages
+                    (id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence,
+                     message_type, content, file_id, voice_duration_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, 'VOICE', NULL, ?, ?)
+                """, messageId, actor.tenantId(), conversationId, actor.userId(), clientMessageId, sequence,
+                fileId, durationSeconds);
+        jdbc.update("UPDATE direct_conversations SET last_sequence = ?, updated_at = CURRENT_TIMESTAMP "
+                + "WHERE id = ? AND tenant_id = ?", sequence, conversationId, actor.tenantId());
+        jdbc.update("UPDATE direct_conversation_members SET last_read_sequence = ? "
+                + "WHERE tenant_id = ? AND conversation_id = ? AND user_id = ?", sequence, actor.tenantId(),
+                conversationId, actor.userId());
+        Message message = requireMessage(actor, conversationId, messageId);
+        audit(actor, "DIRECT_VOICE_MESSAGE_SENT", messageId, requestId);
+        realtimePublisher.publish(actor.tenantId(), low, "message.created", forViewer(message, low),
+                eventKey("message.created", messageId, low));
+        realtimePublisher.publish(actor.tenantId(), high, "message.created", forViewer(message, high),
+                eventKey("message.created", messageId, high));
+        return message;
+    }
+
+    @Transactional
+    public VoiceHeardReceipt markVoiceHeard(AuthPrincipal actor, UUID conversationId, UUID messageId,
+            String requestId) {
+        Message message = requireMessage(actor, conversationId, messageId);
+        if (!"VOICE".equals(message.messageType()) || message.recalledAt() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前消息不是可播放语音");
+        }
+        if (!actor.userId().equals(message.senderUserId())) {
+            int inserted = jdbc.update("""
+                    INSERT INTO voice_message_heard_receipts
+                        (tenant_id, conversation_type, conversation_id, message_id, user_id)
+                    VALUES (?, 'DIRECT', ?, ?, ?) ON CONFLICT DO NOTHING
+                    """, actor.tenantId(), conversationId, messageId, actor.userId());
+            if (inserted == 1) audit(actor, "DIRECT_VOICE_MESSAGE_HEARD", messageId, requestId);
+        }
+        Instant heardAt = jdbc.query("""
+                SELECT heard_at FROM voice_message_heard_receipts
+                WHERE tenant_id = ? AND conversation_type = 'DIRECT' AND message_id = ? AND user_id = ?
+                """, (rs, row) -> rs.getTimestamp("heard_at").toInstant(), actor.tenantId(), messageId,
+                actor.userId()).stream().findFirst().orElseGet(Instant::now);
+        return new VoiceHeardReceipt(messageId, actor.userId(), heardAt);
     }
 
     @Transactional
@@ -434,7 +539,8 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 WHERE tenant_id = ? AND conversation_id = ? AND user_id = ?
                 """, boundedSequence, actor.tenantId(), conversationId, actor.userId());
         long effectiveSequence = jdbc.queryForObject("SELECT last_read_sequence FROM direct_conversation_members "
-                + "WHERE conversation_id = ? AND user_id = ?", Long.class, conversationId, actor.userId());
+                + "WHERE tenant_id = ? AND conversation_id = ? AND user_id = ?", Long.class, actor.tenantId(),
+                conversationId, actor.userId());
         audit(actor, "DIRECT_MESSAGES_READ", conversationId, requestId);
         ReadReceipt receipt = new ReadReceipt(conversationId, actor.userId(), effectiveSequence);
         UUID peerUserId = jdbc.queryForObject("""
@@ -455,17 +561,24 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
 
     private List<Message> findByClientMessageId(AuthPrincipal actor, UUID conversationId, UUID clientMessageId) {
         return jdbc.query("""
-                SELECT id, conversation_id, sender_user_id, client_message_id, sequence, message_type, content,
-                       file_id, reply_to_message_id, important, edited_at, recalled_at, created_at
+                SELECT id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence, message_type,
+                       content, file_id, voice_duration_seconds, reply_to_message_id, important, edited_at,
+                       recalled_at, created_at
                 FROM direct_messages
                 WHERE tenant_id = ? AND conversation_id = ? AND sender_user_id = ? AND client_message_id = ?
-                """, (rs, row) -> message(rs), actor.tenantId(), conversationId, actor.userId(), clientMessageId);
+                """, (rs, row) -> message(rs, actor.userId()), actor.tenantId(), conversationId, actor.userId(),
+                clientMessageId);
     }
 
-    private Message message(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private Message message(java.sql.ResultSet rs, UUID viewerUserId) throws java.sql.SQLException {
+        UUID senderUserId = rs.getObject("sender_user_id", UUID.class);
+        UUID messageId = rs.getObject("id", UUID.class);
+        boolean heardByMe = senderUserId.equals(viewerUserId) || !"VOICE".equals(rs.getString("message_type"))
+                || voiceHeard(rs.getObject("tenant_id", UUID.class), messageId, viewerUserId);
         return new Message(rs.getObject("id", UUID.class), rs.getObject("conversation_id", UUID.class),
-                rs.getObject("sender_user_id", UUID.class), rs.getObject("client_message_id", UUID.class),
+                senderUserId, rs.getObject("client_message_id", UUID.class),
                 rs.getLong("sequence"), rs.getString("message_type"), rs.getObject("file_id", UUID.class),
+                (Integer) rs.getObject("voice_duration_seconds"), heardByMe,
                 rs.getObject("reply_to_message_id", UUID.class),
                 rs.getBoolean("important"), rs.getTimestamp("edited_at") == null ? null
                         : rs.getTimestamp("edited_at").toInstant(),
@@ -474,14 +587,67 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 rs.getTimestamp("created_at").toInstant());
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<Message> messageContext(AuthPrincipal actor, UUID conversationId, UUID messageId) {
+        long anchor = requireMessage(actor, conversationId, messageId).sequence();
+        // Select the nearest surviving rows, not a numeric offset: retention may leave gaps.
+        Long first = jdbc.queryForObject("""
+                SELECT MIN(sequence) FROM (
+                    SELECT sequence FROM direct_messages
+                    WHERE tenant_id=? AND conversation_id=? AND sequence<=?
+                    ORDER BY sequence DESC LIMIT 31
+                ) preceding_messages
+                """, Long.class, actor.tenantId(), conversationId, anchor);
+        if (first == null) throw notFound("消息不存在");
+        List<Message> window = messages(actor, conversationId, first - 1, 61);
+        if (window.stream().noneMatch(message -> message.id().equals(messageId))) {
+            throw notFound("消息不存在");
+        }
+        return window;
+    }
+
     private Message requireMessage(AuthPrincipal actor, UUID conversationId, UUID messageId) {
         requireMember(actor, conversationId);
         return jdbc.query("""
-                SELECT id, conversation_id, sender_user_id, client_message_id, sequence, message_type, content,
-                       file_id, reply_to_message_id, important, edited_at, recalled_at, created_at
+                SELECT id, tenant_id, conversation_id, sender_user_id, client_message_id, sequence, message_type,
+                       content, file_id, voice_duration_seconds, reply_to_message_id, important, edited_at,
+                       recalled_at, created_at
                 FROM direct_messages WHERE tenant_id = ? AND conversation_id = ? AND id = ?
-                """, (rs, row) -> message(rs), actor.tenantId(), conversationId, messageId).stream().findFirst()
+                """, (rs, row) -> message(rs, actor.userId()), actor.tenantId(), conversationId, messageId)
+                .stream().findFirst()
                 .orElseThrow(() -> notFound("消息不存在"));
+    }
+
+    private boolean voiceHeard(UUID tenantId, UUID messageId, UUID viewerUserId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM voice_message_heard_receipts
+                WHERE tenant_id = ? AND conversation_type = 'DIRECT' AND message_id = ? AND user_id = ?
+                """, Integer.class, tenantId, messageId, viewerUserId);
+        return count != null && count > 0;
+    }
+
+    private Message forViewer(Message message, UUID viewerUserId) {
+        return new Message(message.id(), message.conversationId(), message.senderUserId(), message.clientMessageId(),
+                message.sequence(), message.messageType(), message.fileId(), message.voiceDurationSeconds(),
+                !"VOICE".equals(message.messageType()) || message.senderUserId().equals(viewerUserId),
+                message.replyToMessageId(), message.important(), message.editedAt(), message.recalledAt(),
+                message.content(), message.createdAt());
+    }
+
+    private void requireVoiceDuration(int durationSeconds) {
+        if (durationSeconds < 1 || durationSeconds > 60) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "语音时长必须为 1 至 60 秒");
+        }
+    }
+
+    private void requireVoiceFile(SecureFileAccess.FileDescriptor file) {
+        if (!Set.of("audio/mp4", "audio/aac").contains(file.mediaType())) {
+            throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "语音消息仅支持 M4A 或 AAC 音频");
+        }
+        if (file.sizeBytes() <= 0 || file.sizeBytes() > 5L * 1024 * 1024) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "语音文件不能超过 5 MB");
+        }
     }
 
     private Map<String, Object> requireOwnedMessage(AuthPrincipal actor, UUID conversationId, UUID messageId) {
@@ -524,6 +690,18 @@ public class JdbcDirectMessagingService extends DirectMessagingService implement
                 + "AND status = 'ACTIVE'", Integer.class, tenantId, userId);
         if (count == null || count == 0) {
             throw notFound("租户内成员不存在");
+        }
+    }
+
+    private void requireContactAllowed(UUID tenantId, UUID actorUserId, UUID peerUserId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM contact_preferences
+                WHERE tenant_id = ? AND blocked = TRUE
+                  AND ((owner_user_id = ? AND contact_user_id = ?)
+                    OR (owner_user_id = ? AND contact_user_id = ?))
+                """, Integer.class, tenantId, actorUserId, peerUserId, peerUserId, actorUserId);
+        if (count != null && count > 0) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "外部联系人关系已被拉黑，不能发送新消息");
         }
     }
 

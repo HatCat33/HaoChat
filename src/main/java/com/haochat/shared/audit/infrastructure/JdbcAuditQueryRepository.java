@@ -26,6 +26,17 @@ public class JdbcAuditQueryRepository implements AuditQueryPort {
     }
 
     @Override
+    public List<AuditRecord> documentEvents(UUID tenantId, int limit) {
+        return jdbc.query("""
+                SELECT id, tenant_id, actor_user_id, event_type, target_type, target_id, request_id, created_at
+                FROM audit_events
+                WHERE tenant_id = ? AND (event_type LIKE 'DOCUMENT_%' OR event_type LIKE 'FILE_%'
+                    OR event_type = 'TENANT_FILE_POLICY_CHANGED')
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """, this::record, tenantId, limit);
+    }
+
+    @Override
     public List<AuditRecord> search(UUID tenantId, String eventType, int limit) {
         return jdbc.query("""
                 SELECT id, tenant_id, actor_user_id, event_type, target_type, target_id, request_id, created_at

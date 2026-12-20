@@ -732,7 +732,8 @@ public class JdbcApprovalService extends ApprovalService implements ApprovalWork
         List<UUID> fileIds = jdbc.queryForList("""
                 SELECT file_id FROM approval_attachments WHERE tenant_id = ? AND instance_id = ?
                 """, UUID.class, actor.tenantId(), instanceId);
-        for (UUID fileId : fileIds) {
+        // Match the file module's multi-file lock order when approval instances share attachments.
+        for (UUID fileId : fileIds.stream().sorted().toList()) {
             secureFileAccess.grantForApproval(actor, fileId, instanceId, userIds, requestId);
         }
     }

@@ -19,7 +19,7 @@ android {
     buildTypes {
         debug {
             val apiBaseUrl = providers.gradleProperty("HAOCHAT_API_BASE_URL")
-                .getOrElse("http://10.0.2.2:8080/")
+                .getOrElse("http://10.45.66.63:8080/")
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
         }
         release {

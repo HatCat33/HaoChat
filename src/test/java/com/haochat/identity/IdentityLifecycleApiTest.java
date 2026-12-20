@@ -40,7 +40,8 @@ class IdentityLifecycleApiTest {
 
     @BeforeEach
     void clean() {
-        for (String table : new String[] {"account_handoffs", "device_verification_challenges",
+        for (String table : new String[] {"identity_lifecycle_commands", "account_handoffs", "device_verification_challenges",
+                "identity_verification_challenges",
                 "file_access_tickets", "file_permissions", "file_versions", "stored_files", "tenant_file_policies",
                 "in_app_notifications", "group_announcement_confirmations", "group_announcements",
                 "group_message_mentions", "group_messages", "group_members", "group_chats", "conversation_preferences",
@@ -50,6 +51,35 @@ class IdentityLifecycleApiTest {
                 "account_devices", "invitations", "users", "login_attempts", "tenants"}) {
             jdbc.execute("DELETE FROM " + table);
         }
+    }
+
+    @Test
+    void publicPolicyInvitationAndVerificationEndpointsRemainScoped() throws Exception {
+        Accounts a = accounts("api-auth-a");
+        Accounts b = accounts("api-auth-b");
+        identityService.updateLoginPolicy(a.admin(), true, true, false, true, false, "policy");
+
+        mockMvc.perform(get("/api/v1/identity/login-policy/{tenant}", "api-auth-a"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.emailCodeEnabled").value(true))
+                .andExpect(jsonPath("$.phoneCodeEnabled").value(false));
+        String invitation = mockMvc.perform(post("/api/v1/identity/admin/invitations")
+                        .header("Authorization", bearer(a.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"joined\",\"displayName\":\"受邀成员\",\"email\":\"joined@example.com\",\"phone\":null,\"expiresInHours\":24,\"maxUses\":1}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.token").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String token = objectMapper.readTree(invitation).get("token").asText();
+        mockMvc.perform(get("/api/v1/identity/invitations/{token}", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.tenantCode").value("api-auth-a"));
+        mockMvc.perform(post("/api/v1/identity/invitations/{token}/accept", token)
+                        .header("X-HaoChat-Device-Id", "device_identifier_9911")
+                        .header("X-HaoChat-Device-Name", "测试手机")
+                        .header("X-HaoChat-Device-Platform", "ANDROID")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":null,\"displayName\":null,\"password\":\"strong-password-3\",\"email\":null,\"phone\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.displayName").value("受邀成员"));
+        mockMvc.perform(get("/api/v1/identity/admin/invitations")
+                        .header("Authorization", bearer(b.adminToken())))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
     }
 
     @Test
@@ -132,8 +162,21 @@ class IdentityLifecycleApiTest {
                 .andExpect(status().isNotFound());
         mockMvc.perform(post("/api/v1/identity/lifecycle/users/{id}/transitions", member.id())
                         .header("Authorization", bearer(a.adminToken())).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"action\":\"FREEZE\",\"reason\":\"安全调查\",\"confirmation\":\"FREEZE_ACCOUNT\"}"))
+                        .content("{\"action\":\"FREEZE\",\"reason\":\"安全调查\",\"confirmation\":\"FREEZE_ACCOUNT\","
+                                + "\"idempotencyKey\":\"mobile-freeze-1\"}"))
                 .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/identity/lifecycle/users/{id}/transitions", member.id())
+                        .header("Authorization", bearer(a.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"FREEZE\",\"reason\":\"安全调查\",\"confirmation\":\"FREEZE_ACCOUNT\","
+                                + "\"idempotencyKey\":\"mobile-freeze-1\"}"))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE event_type='USER_FROZEN' "
+                + "AND target_id=?", Integer.class, member.id().toString())).isEqualTo(1);
+        mockMvc.perform(post("/api/v1/identity/lifecycle/users/{id}/transitions", member.id())
+                        .header("Authorization", bearer(a.adminToken())).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"TERMINATE\",\"reason\":\"不同请求\","
+                                + "\"confirmation\":\"TERMINATE_ACCOUNT\",\"idempotencyKey\":\"mobile-freeze-1\"}"))
+                .andExpect(status().isConflict());
         mockMvc.perform(get("/api/v1/identity/me").header("Authorization", bearer(memberToken)))
                 .andExpect(status().isUnauthorized());
     }

@@ -10,9 +10,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.haochat.mobile.model.*
+import com.haochat.mobile.leaveRequestProblem
+import com.haochat.mobile.validateAttendanceCorrection
 
 @Composable
 internal fun LeaveApplicationDialog(
+    available: Boolean,
     leaveTypes: List<LeaveType>,
     balances: List<LeaveBalance>,
     definitions: List<ApprovalDefinitionSummary>,
@@ -26,7 +29,26 @@ internal fun LeaveApplicationDialog(
     var minutes by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
     var definitionId by remember { mutableStateOf<String?>(definitions.singleOrNull()?.id) }
-    val type = leaveTypes.firstOrNull { it.id == typeId }
+    val type = leaveTypes.singleOrNull { it.id == typeId }
+    val definition = definitions.singleOrNull { it.id == definitionId && it.status == "PUBLISHED" && it.templateCode == "LEAVE" }
+    val duration = minutes.toIntOrNull()?.takeIf { unit == "HOUR" }
+    val problem = when {
+        !available -> "考勤资料暂不可用，请刷新后重试"
+        definition == null -> "请选择可用的审批流程"
+        else -> leaveRequestProblem(type, start, end, unit, duration, reason)
+    }
+    var review by remember(type, definition, available) { mutableStateOf(false) }
+    if (review && problem == null && definition != null && type != null) {
+        val summary = "${type.name} · ${attendanceDurationUnitLabel(unit)}" +
+            (duration?.let { " · $it 分钟" } ?: "") + "\n$start 至 $end\n${definition.name}\n$reason"
+        AttendanceReview("核对请假申请", summary, { review = false }) {
+            if (review) {
+                review = false
+                onSubmit(type.id, start, end, unit, duration, reason, definition.id)
+            }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("提交请假申请") },
@@ -46,11 +68,14 @@ internal fun LeaveApplicationDialog(
                         )
                     }
                 }
-                item { DateTextField("开始日期", start) { start = it } }
+                item { DateTextField("开始日期", start) {
+                    if (end.isBlank() || unit != "DAY" || end == start) end = it
+                    start = it
+                } }
                 item { DateTextField("结束日期", end) { end = it } }
                 item { ChoiceField("请假单位", attendanceDurationUnitLabel(unit), listOf(
                     "DAY" to "全天", "HALF_DAY" to "半天", "HOUR" to "按小时",
-                )) { unit = it } }
+                )) { unit = it; if (it != "DAY") end = start } }
                 if (unit == "HOUR") item {
                     OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(5) }, Modifier.fillMaxWidth(),
                         label = { Text("请假分钟数") }, singleLine = true)
@@ -68,11 +93,7 @@ internal fun LeaveApplicationDialog(
             }
         },
         confirmButton = {
-            Button(
-                { onSubmit(typeId!!, start, end, unit, minutes.toIntOrNull(), reason, definitionId!!) },
-                enabled = typeId != null && definitionId != null && start.isNotBlank() && end.isNotBlank() &&
-                    reason.isNotBlank() && type?.proofRequired != true,
-            ) { Text("提交申请") }
+            ApplicationReviewButton(problem) { review = true }
         },
         dismissButton = { TextButton(onDismiss) { Text("取消") } },
     )
@@ -80,6 +101,7 @@ internal fun LeaveApplicationDialog(
 
 @Composable
 internal fun AttendanceCorrectionDialog(
+    available: Boolean,
     policy: AttendanceRequestPolicy?,
     definitions: List<ApprovalDefinitionSummary>,
     initialDate: String = "",
@@ -91,6 +113,21 @@ internal fun AttendanceCorrectionDialog(
     var status by remember { mutableStateOf("NORMAL") }
     var reason by remember { mutableStateOf("") }
     var definitionId by remember { mutableStateOf<String?>(definitions.singleOrNull()?.id) }
+    val definition = definitions.singleOrNull { it.id == definitionId && it.status == "PUBLISHED" &&
+        it.templateCode == "CLOCK_CORRECTION" }
+    val problem = when {
+        !available || policy == null -> "企业考勤规则暂不可用，请刷新后重试"
+        definition == null -> "请选择可用的审批流程"
+        else -> validateAttendanceCorrection(date, reason)
+    }
+    var review by remember(policy, definition, available) { mutableStateOf(false) }
+    if (review && problem == null && definition != null) {
+        AttendanceReview("核对申请", "$date · ${attendanceCorrectionTypeLabel(type)}\n申请调整为 ${attendanceStatusLabel(status)}\n${definition.name}\n$reason",
+            { review = false }) {
+            if (review) { review = false; onSubmit(date, type, status, reason, definition.id) }
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("补卡或考勤申诉") },
@@ -119,8 +156,7 @@ internal fun AttendanceCorrectionDialog(
             }
         },
         confirmButton = {
-            Button({ onSubmit(date, type, status, reason, definitionId!!) },
-                enabled = definitionId != null && date.isNotBlank() && reason.isNotBlank()) { Text("提交申请") }
+            ApplicationReviewButton(problem) { review = true }
         },
         dismissButton = { TextButton(onDismiss) { Text("取消") } },
     )
@@ -129,7 +165,8 @@ internal fun AttendanceCorrectionDialog(
 @Composable
 private fun DateTextField(label: String, value: String, onValue: (String) -> Unit) {
     OutlinedTextField(value, { onValue(it.take(10)) }, Modifier.fillMaxWidth(), label = { Text(label) },
-        placeholder = { Text("例如 2026-12-06") }, singleLine = true)
+        trailingIcon = { FormCalendar(label, value, onValue) },
+        placeholder = { Text("年-月-日") }, singleLine = true)
 }
 
 @Composable
@@ -162,3 +199,19 @@ internal fun attendanceTargetStatuses(): List<String> = listOf(
     "NORMAL", "LATE", "EARLY", "LATE_EARLY", "MISSING_IN", "MISSING_OUT", "MISSING_BOTH",
     "INSUFFICIENT_MINUTES", "LATE_INSUFFICIENT",
 )
+
+@Composable
+private fun ApplicationReviewButton(problem: String?, review: () -> Unit) {
+    Column {
+        problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Button(review, enabled = problem == null) { Text("核对申请") }
+    }
+}
+
+@Composable
+private fun AttendanceReview(title: String, content: String, back: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(onDismissRequest = back, title = { Text(title) },
+        text = { LazyColumn(Modifier.heightIn(max = 420.dp)) { item { Text(content) } } },
+        confirmButton = { Button(confirm) { Text("确认提交") } },
+        dismissButton = { TextButton(back) { Text("返回修改") } })
+}

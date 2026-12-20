@@ -1,6 +1,7 @@
 package com.haochat.security;
 
 import com.haochat.identity.AuthTokenFilter;
+import com.haochat.integration.OpenPlatformMachineAuthFilter;
 import com.haochat.shared.api.ApiError;
 import com.haochat.shared.api.RequestIdFilter;
 import jakarta.servlet.http.HttpServletResponse;
@@ -48,17 +49,37 @@ public class SecurityConfig {
     }
 
     @Bean
+    FilterRegistrationBean<OpenPlatformMachineAuthFilter> disableMachineAuthContainerRegistration(
+            OpenPlatformMachineAuthFilter filter) {
+        FilterRegistrationBean<OpenPlatformMachineAuthFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<MetricsTokenFilter> disableMetricsContainerRegistration(MetricsTokenFilter filter) {
+        FilterRegistrationBean<MetricsTokenFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
     SecurityFilterChain applicationSecurity(HttpSecurity http, AuthTokenFilter authTokenFilter,
-            ApiRateLimitFilter rateLimitFilter, ObjectMapper objectMapper) throws Exception {
+            OpenPlatformMachineAuthFilter machineAuthFilter,
+            ApiRateLimitFilter rateLimitFilter, MetricsTokenFilter metricsTokenFilter,
+            ObjectMapper objectMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.ignoringRequestMatchers("/api/**", "/ws/**"))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/", "/chat", "/attendance", "/admin/**", "/error", "/favicon.ico",
                                 "/chat/**", "/attendance/**", "/actuator/health", "/actuator/health/**",
-                                "/actuator/info", "/ws/chat", "/api/v1/system/echo",
+                                "/actuator/info", "/actuator/prometheus", "/ws/chat", "/api/v1/system/echo",
                                 "/api/v1/identity/bootstrap", "/api/v1/identity/login",
-                                "/api/v1/identity/refresh", "/api/v1/identity/device-challenges/**")
+                                "/api/v1/identity/refresh", "/api/v1/identity/device-challenges/**",
+                                "/api/v1/identity/login-policy/**", "/api/v1/identity/verification-logins/**",
+                                "/api/v1/open-platform/token",
+                                "/api/v1/identity/invitations/*", "/api/v1/identity/invitations/*/accept")
                         .permitAll()
                         .requestMatchers("/actuator/**").authenticated()
                         .requestMatchers("/api/**").authenticated()
@@ -79,6 +100,8 @@ public class SecurityConfig {
                         .permissionsPolicy(permissions -> permissions.policy(
                                 "camera=(), microphone=(), geolocation=(self)")))
                 .addFilterBefore(authTokenFilter, AnonymousAuthenticationFilter.class)
+                .addFilterBefore(metricsTokenFilter, AuthTokenFilter.class)
+                .addFilterBefore(machineAuthFilter, AnonymousAuthenticationFilter.class)
                 .addFilterAfter(rateLimitFilter, AuthTokenFilter.class)
                 .httpBasic(basic -> basic.disable())
                 .formLogin(form -> form.disable())

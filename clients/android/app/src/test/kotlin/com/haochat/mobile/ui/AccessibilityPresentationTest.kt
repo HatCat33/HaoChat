@@ -79,7 +79,7 @@ class AccessibilityPresentationTest {
     fun `group member label exposes role mute and action boundary`() {
         val member = GroupMember("u2", "lilei", "李雷", "ADMIN", "invalid")
         assertEquals(
-            "李雷，账号lilei，管理员，已禁言，可管理",
+            "李雷，账号lilei，管理员，禁言状态待核对，可管理",
             groupMemberAccessibilityLabel(member, isSelf = false, manageable = true),
         )
         assertEquals(

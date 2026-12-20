@@ -16,6 +16,7 @@ class ReplyPresentationTest {
     fun `reply preview explains missing recalled and file sources`() {
         assertEquals("原消息暂不在当前记录中", replyPreview(null))
         assertEquals("原消息已撤回", replyPreview(message(recalled = true)))
+        assertEquals("语音消息", replyPreview(message(type = "VOICE", content = "")))
         assertEquals("文件消息", replyPreview(message(type = "FILE", content = "")))
     }
 

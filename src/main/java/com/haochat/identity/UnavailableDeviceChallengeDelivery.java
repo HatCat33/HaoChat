@@ -2,15 +2,12 @@ package com.haochat.identity;
 
 import com.haochat.identity.api.DeviceChallengeDelivery;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Component;
 
-@Component
 final class UnavailableDeviceChallengeDelivery implements DeviceChallengeDelivery {
     private final boolean localReviewCodeEnabled;
 
     UnavailableDeviceChallengeDelivery(
-            @Value("${haochat.identity.local-review-device-code-enabled:false}") boolean localReviewCodeEnabled) {
+            boolean localReviewCodeEnabled) {
         this.localReviewCodeEnabled = localReviewCodeEnabled;
     }
 

@@ -3,6 +3,9 @@ package com.haochat.identity;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.UUID;
@@ -26,11 +29,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class IdentityController {
 
     private final IdentityService identityService;
+    private final boolean bootstrapEnabled;
     private final String bootstrapToken;
 
     public IdentityController(IdentityService identityService,
+            @Value("${haochat.identity.bootstrap-enabled:true}") boolean bootstrapEnabled,
             @Value("${haochat.identity.bootstrap-token:}") String bootstrapToken) {
         this.identityService = identityService;
+        this.bootstrapEnabled = bootstrapEnabled;
         this.bootstrapToken = bootstrapToken;
     }
 
@@ -39,9 +45,9 @@ public class IdentityController {
     BootstrapResponse bootstrap(@Valid @RequestBody BootstrapRequest request,
             @RequestHeader(name = "X-HaoChat-Bootstrap-Token", required = false) String suppliedBootstrapToken,
             HttpServletRequest httpRequest) {
-        if (!bootstrapToken.isBlank() && !MessageDigest.isEqual(
+        if (!bootstrapEnabled || (!bootstrapToken.isBlank() && !MessageDigest.isEqual(
                 bootstrapToken.getBytes(StandardCharsets.UTF_8),
-                (suppliedBootstrapToken == null ? "" : suppliedBootstrapToken).getBytes(StandardCharsets.UTF_8))) {
+                (suppliedBootstrapToken == null ? "" : suppliedBootstrapToken).getBytes(StandardCharsets.UTF_8)))) {
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "请求的资源不存在");
         }
         IdentityService.BootstrapResult result = identityService.bootstrap(request.tenantCode(), request.tenantName(),
@@ -58,6 +64,38 @@ public class IdentityController {
     @PostMapping("/refresh")
     LoginResponse refresh(@Valid @RequestBody RefreshRequest request, HttpServletRequest httpRequest) {
         return LoginResponse.from(identityService.refresh(request.refreshToken(), requestId(httpRequest)));
+    }
+
+    @GetMapping("/login-policy/{tenantCode}")
+    IdentityService.PublicLoginPolicy publicLoginPolicy(@PathVariable String tenantCode) {
+        return identityService.loginPolicy(tenantCode);
+    }
+
+    @PostMapping("/verification-logins")
+    @ResponseStatus(HttpStatus.CREATED)
+    IdentityService.VerificationChallengeResult requestVerificationLogin(
+            @Valid @RequestBody VerificationLoginRequest body, HttpServletRequest request) {
+        return identityService.requestVerificationLogin(body.tenantCode(), body.destination(), body.channel(),
+                requestId(request));
+    }
+
+    @PostMapping("/verification-logins/{challengeId}/verify")
+    LoginResponse verifyVerificationLogin(@PathVariable UUID challengeId,
+            @Valid @RequestBody VerifyChallengeRequest body, HttpServletRequest request) {
+        return LoginResponse.from(identityService.verifyVerificationLogin(challengeId, body.code(),
+                requireDevice(request), requestId(request)));
+    }
+
+    @GetMapping("/invitations/{token}")
+    IdentityService.InvitationRegistrationResult inspectInvitation(@PathVariable String token) {
+        return identityService.inspectInvitation(token);
+    }
+
+    @PostMapping("/invitations/{token}/accept")
+    LoginResponse acceptInvitation(@PathVariable String token, @Valid @RequestBody AcceptInvitationRequest body,
+            HttpServletRequest request) {
+        return LoginResponse.from(identityService.acceptInvitation(token, body.username(), body.displayName(),
+                body.password(), body.email(), body.phone(), requireDevice(request), requestId(request)));
     }
 
     @PostMapping("/logout")
@@ -118,6 +156,39 @@ public class IdentityController {
                 requestId(request)));
     }
 
+    @GetMapping("/admin/login-policy")
+    IdentityService.LoginPolicy loginPolicy(HttpServletRequest request) {
+        return identityService.loginPolicy(requireAdmin(request));
+    }
+
+    @PatchMapping("/admin/login-policy")
+    IdentityService.LoginPolicy updateLoginPolicy(@Valid @RequestBody LoginPolicyRequest body,
+            HttpServletRequest request) {
+        return identityService.updateLoginPolicy(requireAdmin(request), body.passwordEnabled(),
+                body.emailCodeEnabled(), body.phoneCodeEnabled(), body.invitationRegistrationEnabled(),
+                body.openRegistrationEnabled(), requestId(request));
+    }
+
+    @GetMapping("/admin/invitations")
+    java.util.List<IdentityService.InvitationResult> invitations(HttpServletRequest request) {
+        return identityService.invitations(requireAdmin(request));
+    }
+
+    @PostMapping("/admin/invitations")
+    @ResponseStatus(HttpStatus.CREATED)
+    IdentityService.InvitationResult createInvitation(@Valid @RequestBody CreateInvitationRequest body,
+            HttpServletRequest request) {
+        return identityService.createInvitation(requireAdmin(request), body.username(), body.displayName(),
+                body.email(), body.phone(), body.expiresInHours(), body.maxUses(), requestId(request));
+    }
+
+    @PostMapping("/admin/invitations/{invitationId}/revoke")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void revokeInvitation(@PathVariable UUID invitationId, @Valid @RequestBody ConfirmationRequest body,
+            HttpServletRequest request) {
+        identityService.revokeInvitation(requireAdmin(request), invitationId, body.confirmation(), requestId(request));
+    }
+
     @DeleteMapping("/users/{userId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void disableUser(@PathVariable UUID userId, @Valid @RequestBody LegacyDisableRequest body,
@@ -135,7 +206,7 @@ public class IdentityController {
     IdentityService.LifecycleUser transition(@PathVariable UUID userId,
             @Valid @RequestBody LifecycleTransitionRequest body, HttpServletRequest request) {
         return identityService.changeLifecycle(requireAdmin(request), userId, body.action(), body.reason(),
-                body.confirmation(), requestId(request));
+                body.confirmation(), body.idempotencyKey(), requestId(request));
     }
 
     @PostMapping("/lifecycle/users/{userId}/role")
@@ -204,6 +275,29 @@ public class IdentityController {
     public record LoginRequest(@NotBlank String tenantCode, @NotBlank String username, @NotBlank String password) {
     }
 
+    public record VerificationLoginRequest(
+            @NotBlank @Pattern(regexp = "[a-z0-9][a-z0-9_-]{2,63}") String tenantCode,
+            @NotBlank @Size(max = 200) String destination,
+            @NotBlank @Pattern(regexp = "EMAIL|PHONE") String channel) { }
+
+    public record LoginPolicyRequest(boolean passwordEnabled, boolean emailCodeEnabled, boolean phoneCodeEnabled,
+            boolean invitationRegistrationEnabled, boolean openRegistrationEnabled) { }
+
+    public record CreateInvitationRequest(
+            @Size(max = 120) String username,
+            @Size(max = 120) String displayName,
+            @Email @Size(max = 200) String email,
+            @Pattern(regexp = "^$|^\\+?[0-9]{6,20}$") @Size(max = 40) String phone,
+            @Min(1) @Max(720) int expiresInHours,
+            @Min(1) @Max(1000) int maxUses) { }
+
+    public record AcceptInvitationRequest(
+            @Size(max = 120) String username,
+            @Size(max = 120) String displayName,
+            @NotBlank @Size(min = 12, max = 128) String password,
+            @Email @Size(max = 200) String email,
+            @Pattern(regexp = "^$|^\\+?[0-9]{6,20}$") @Size(max = 40) String phone) { }
+
     public record RefreshRequest(@NotBlank String refreshToken) {
     }
 
@@ -221,7 +315,8 @@ public class IdentityController {
 
     public record LifecycleTransitionRequest(@NotBlank @Size(max = 30) String action,
             @NotBlank @Size(min = 2, max = 500) String reason,
-            @NotBlank @Size(max = 40) String confirmation) { }
+            @NotBlank @Size(max = 40) String confirmation,
+            @Size(max = 120) String idempotencyKey) { }
 
     public record HandoffRequest(UUID departingUserId, UUID recipientUserId,
             @NotBlank @Size(min = 2, max = 500) String reason,

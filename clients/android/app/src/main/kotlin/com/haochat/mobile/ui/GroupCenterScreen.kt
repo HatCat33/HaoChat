@@ -1,38 +1,34 @@
 package com.haochat.mobile.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.haochat.mobile.MainUiState
-import com.haochat.mobile.MainViewModel
+import com.haochat.mobile.group.GroupManagementState
+import com.haochat.mobile.group.GroupMuteState
+import com.haochat.mobile.group.groupMuteState
+import com.haochat.mobile.group.canManageMember
 import com.haochat.mobile.model.DirectoryMember
 import com.haochat.mobile.model.GroupMember
+import com.haochat.mobile.model.GroupTemplate
 import com.haochat.mobile.model.OrganizationDepartment
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import java.text.Collator
 import java.util.Locale
 
@@ -45,346 +41,38 @@ internal data class GroupCollaborationSummary(
     val governanceLabel: String,
 )
 
-@Composable
-internal fun CreateGroupDialog(
-    directory: List<DirectoryMember>,
-    departments: List<OrganizationDepartment>,
-    selectedDepartmentId: String?,
-    loading: Boolean,
-    onSelectDepartment: (String?) -> Unit,
-    onDismiss: () -> Unit,
-    onCreate: (String, List<String>) -> Unit,
-) {
-    var name by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(emptyMap<String, DirectoryMember>()) }
-    var confirm by remember { mutableStateOf(false) }
-    val visible = remember(directory, query) { filterGroupCandidates(directory, query) }
-    val selectionSummary = remember(selected) { groupCandidateSelectionSummary(selected.values) }
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("确认创建内部群？") },
-            text = { Text(groupCandidateConfirmationText(name, selected.values, inviting = false)) },
-            confirmButton = {
-                Button({ onCreate(name.trim(), selected.keys.toList()) }) { Text("确认创建") }
-            },
-            dismissButton = { TextButton({ confirm = false }) { Text("返回修改") } },
-        )
-        return
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("新建内部群") },
-        text = {
-            Column {
-                OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(),
-                    label = { Text("群名称") }, singleLine = true)
-                DepartmentCandidateFilter(departments, selectedDepartmentId, onSelectDepartment)
-                OutlinedTextField(query, { query = it.take(80) }, Modifier.fillMaxWidth().padding(top = 8.dp),
-                    placeholder = { Text("搜索同事") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                    singleLine = true)
-                GroupCandidateSelectionPanel(
-                    summary = selectionSummary,
-                    onRemove = { selected = selected - it },
-                    onClear = { selected = emptyMap() },
-                )
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(visible, key = { it.id }) { member ->
-                        ListItem(
-                            headlineContent = { Text(member.displayName) },
-                            supportingContent = { Text(groupCandidateSupportingText(member)) },
-                            leadingContent = {
-                                Checkbox(member.id in selected, { checked ->
-                                    selected = if (checked) selected + (member.id to member) else selected - member.id
-                                })
-                            },
-                            modifier = Modifier.clickable {
-                                selected = if (member.id in selected) selected - member.id
-                                else selected + (member.id to member)
-                            },
-                        )
-                    }
-                    if (visible.isEmpty()) item { Text("没有匹配的在职同事", Modifier.padding(16.dp)) }
-                }
-            }
-        },
-        confirmButton = {
-            Button({ confirm = true }, enabled = name.isNotBlank() && selected.isNotEmpty()) {
-                Text("下一步")
-            }
-        },
-        dismissButton = { TextButton(onDismiss) { Text("取消") } },
-    )
+internal fun groupTypeLabel(type: String): String = when (type) {
+    "DEPARTMENT" -> "部门群"
+    "PROJECT" -> "项目群"
+    "BUSINESS_SPACE" -> "业务空间群"
+    else -> "普通群"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun GroupInfoScreen(state: MainUiState, viewModel: MainViewModel) {
-    val chat = state.selectedChat?.takeIf { it.group } ?: return
-    val group = state.groups.firstOrNull { it.id == chat.id }
-    val canManage = canManageGroup(group?.role)
-    var editOpen by remember { mutableStateOf(false) }
-    var inviteOpen by remember { mutableStateOf(false) }
-    var announcementOpen by remember { mutableStateOf(false) }
-    var policyOpen by remember { mutableStateOf(false) }
-    var memberAction by remember { mutableStateOf<GroupMember?>(null) }
-    var exitAction by remember { mutableStateOf<String?>(null) }
-    var memberQuery by remember { mutableStateOf("") }
-    var memberFilter by remember { mutableStateOf("ALL") }
-    val visibleMembers = remember(state.groupMembers, memberQuery, memberFilter) {
-        filterGroupMembers(state.groupMembers, memberQuery, memberFilter)
-    }
-    val summary = remember(group, state.groupMembers) {
-        groupCollaborationSummary(
-            role = group?.role,
-            reportedMemberCount = group?.memberCount ?: 0,
-            members = state.groupMembers,
-            muteAll = group?.muteAll == true,
-            visibility = group?.memberListVisibility,
-        )
-    }
-    val memberCounts = remember(state.groupMembers) { groupMemberFilterCounts(state.groupMembers) }
-    BackHandler(onBack = viewModel::closeGroupInfo)
-    Surface(Modifier.fillMaxSize()) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("群聊详情") },
-                    navigationIcon = {
-                        IconButton(viewModel::closeGroupInfo) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-                        }
-                    },
-                )
-            },
-        ) { padding ->
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item {
-                    ElevatedCard(
-                        Modifier.fillMaxWidth(),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        ),
-                    ) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Groups, null, tint = MaterialTheme.colorScheme.primary)
-                                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                                    Text(group?.title ?: chat.title, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                                    Text("内部群 · ${summary.memberCount} 位成员 · ${summary.roleLabel}",
-                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                }
-                            }
-                            Text(group?.description?.takeIf(String::isNotBlank) ?: "暂无群简介",
-                                color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            HorizontalDivider()
-                            Text(summary.governanceLabel, fontSize = 11.sp,
-                                color = if (group?.muteAll == true) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onPrimaryContainer)
-                            Text("当前可见 ${summary.visibleMembers} 人 · 管理者 ${summary.managers} 人 · 已禁言 ${summary.mutedMembers} 人",
-                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        }
-                    }
-                }
-                if (canManage) item {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AssistChip({ editOpen = true }, { Text("编辑资料") })
-                        AssistChip({ inviteOpen = true }, { Text("邀请成员") })
-                        AssistChip({ announcementOpen = true }, { Text("发布公告") })
-                        AssistChip({ policyOpen = true }, { Text("群治理") })
-                    }
-                }
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Text(
-                            groupMemberAccessGuidance(group?.role, group?.memberListVisibility),
-                            modifier = Modifier.padding(14.dp),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                item { Text("群成员 ${visibleMembers.size}/${state.groupMembers.size}", style = MaterialTheme.typography.titleMedium) }
-                item {
-                    OutlinedTextField(
-                        memberQuery, { memberQuery = it.take(80) }, Modifier.fillMaxWidth(),
-                        placeholder = { Text("搜索姓名或账号") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                        singleLine = true,
-                    )
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        groupMemberFilters().forEach { option ->
-                            FilterChip(
-                                selected = memberFilter == option.first,
-                                onClick = { memberFilter = option.first },
-                                label = { Text("${option.second} ${memberCounts.getValue(option.first)}") },
-                            )
-                        }
-                    }
-                }
-                items(visibleMembers, key = { it.userId }) { member ->
-                    val isSelf = member.userId == state.session?.userId
-                    val manageable = canManageGroupMember(group?.role, member.role, isSelf)
-                    val muteStatus = groupMuteStatusLabel(member.mutedUntil)
-                    val memberModifier = Modifier
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = groupMemberAccessibilityLabel(
-                                member = member,
-                                isSelf = isSelf,
-                                manageable = manageable,
-                                muteStatus = muteStatus,
-                            )
-                        }
-                        .then(
-                            if (manageable) Modifier.clickable(
-                                role = Role.Button,
-                                onClickLabel = "管理${member.displayName}",
-                            ) { memberAction = member }
-                            else Modifier,
-                        )
-                    ListItem(
-                        headlineContent = { Text(member.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(member.username) },
-                        trailingContent = {
-                            Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(groupRoleLabel(member.role) + if (isSelf) " · 我" else "", fontSize = 12.sp)
-                                    if (manageable) Icon(Icons.Default.ChevronRight, "管理成员", Modifier.size(18.dp))
-                                }
-                                muteStatus?.let { status ->
-                                    Text(status, fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        },
-                        modifier = memberModifier,
-                    )
-                }
-                if (state.groupMembers.isEmpty()) item { Text("暂无可见成员，或成员列表受群策略限制") }
-                else if (visibleMembers.isEmpty()) item { Text("没有匹配的群成员，请调整关键词或筛选") }
-                item {
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    if (group?.role == "OWNER") {
-                        OutlinedButton({ exitAction = "DISSOLVE" }, Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Text("解散群聊")
-                        }
-                    } else {
-                        OutlinedButton({ exitAction = "LEAVE" }, Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Text("退出群聊")
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (editOpen && group != null) {
-        EditGroupProfileDialog(
-            groupName = group.title,
-            description = group.description,
-            onDismiss = { editOpen = false },
-            onSave = { name, description ->
-                editOpen = false
-                viewModel.updateGroupProfile(name, description)
-            },
-        )
-    }
-    if (inviteOpen) {
-        LaunchedEffect(Unit) { viewModel.loadGroupCandidates() }
-        val existing = state.groupMembers.mapTo(mutableSetOf()) { it.userId } + state.session?.userId.orEmpty()
-        InviteGroupMembersDialog(
-            groupName = group?.title ?: chat.title,
-            directory = eligibleGroupCandidates(state.groupCandidates, existing),
-            departments = state.departments,
-            selectedDepartmentId = state.groupCandidateDepartmentId,
-            loading = state.groupCandidatesLoading,
-            onSelectDepartment = viewModel::loadGroupCandidates,
-            onDismiss = { inviteOpen = false },
-            onInvite = { ids -> inviteOpen = false; viewModel.inviteGroupMembers(ids) },
-        )
-    }
-    if (announcementOpen) {
-        PublishAnnouncementDialog(
-            onDismiss = { announcementOpen = false },
-            onPublish = { content ->
-                announcementOpen = false
-                viewModel.publishGroupAnnouncement(content)
-            },
-        )
-    }
-    if (policyOpen && group != null) {
-        GroupPolicyDialog(
-            muteAll = group.muteAll,
-            visibility = group.memberListVisibility,
-            onDismiss = { policyOpen = false },
-            onSave = { muteAll, visibility ->
-                policyOpen = false
-                viewModel.updateGroupPolicy(muteAll, visibility)
-            },
-        )
-    }
-    memberAction?.let { member ->
-        GroupMemberActionDialog(
-            member = member,
-            owner = group?.role == "OWNER",
-            onDismiss = { memberAction = null },
-            onAction = { action ->
-                memberAction = null
-                when (action) {
-                    "REMOVE" -> viewModel.removeGroupMember(member.userId)
-                    "PROMOTE" -> viewModel.changeGroupMemberRole(member.userId, "ADMIN")
-                    "DEMOTE" -> viewModel.changeGroupMemberRole(member.userId, "MEMBER")
-                    "TRANSFER" -> viewModel.transferGroupOwner(member.userId)
-                    "MUTE" -> viewModel.updateGroupMemberMute(
-                        member.userId, Instant.now().plus(24, ChronoUnit.HOURS).toString(),
-                    )
-                    "UNMUTE" -> viewModel.updateGroupMemberMute(member.userId, null)
-                }
-            },
-        )
-    }
-    exitAction?.let { action ->
-        AlertDialog(
-            onDismissRequest = { exitAction = null },
-            title = { Text(if (action == "DISSOLVE") "确认解散群聊？" else "确认退出群聊？") },
-            text = { Text(if (action == "DISSOLVE")
-                "群聊将立即停止使用，所有成员的会话文件访问会被撤销。该操作使用服务端 DISSOLVE 确认并写入审计。"
-                else "退出后将无法继续查看群消息，群会话授予的文件访问也会被撤销。") },
-            confirmButton = {
-                Button({
-                    exitAction = null
-                    if (action == "DISSOLVE") viewModel.dissolveCurrentGroup() else viewModel.leaveCurrentGroup()
-                }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                    Text("确认执行")
-                }
-            },
-            dismissButton = { TextButton({ exitAction = null }) { Text("取消") } },
-        )
-    }
-}
+internal fun groupTemplatePolicySummary(template: GroupTemplate): String = listOf(
+    if (template.muteAll) "默认全员禁言" else "默认正常发言",
+    memberVisibilityLabel(template.memberListVisibility),
+    template.description.takeIf(String::isNotBlank),
+).filterNotNull().joinToString(" · ")
 
 @Composable
-private fun GroupPolicyDialog(
+internal fun GroupPolicyDialog(
     muteAll: Boolean,
     visibility: String,
     onDismiss: () -> Unit,
     onSave: (Boolean, String) -> Unit,
+    status: GroupManagementState,
+    onRetry: () -> Unit,
 ) {
     var newMuteAll by remember { mutableStateOf(muteAll) }
     var newVisibility by remember { mutableStateOf(visibility) }
     var confirm by remember { mutableStateOf(false) }
     if (confirm) {
         AlertDialog(
-            onDismissRequest = { confirm = false },
+            onDismissRequest = { if (!status.writing) confirm = false },
             title = { Text("确认群治理变更？") },
-            text = { Text(groupPolicyImpact(newMuteAll, newVisibility)) },
-            confirmButton = { Button({ onSave(newMuteAll, newVisibility) }) { Text("确认变更") } },
-            dismissButton = { TextButton({ confirm = false }) { Text("返回") } },
+            text = { Column { Text(groupPolicyImpact(newMuteAll, newVisibility)); GroupManagementFeedback(status, onRetry) } },
+            confirmButton = { Button({ onSave(newMuteAll, newVisibility) }, enabled = status.ready) { Text("确认变更") } },
+            dismissButton = { TextButton({ confirm = false }, enabled = !status.writing) { Text("返回") } },
         )
         return
     }
@@ -421,28 +109,41 @@ private fun GroupPolicyDialog(
 
 internal fun groupPolicyImpact(muteAll: Boolean, visibility: String): String =
     "全员禁言：${if (muteAll) "开启" else "关闭"}；成员列表：${memberVisibilityLabel(visibility)}。" +
-        "服务端将使用 CONFIRM_GOVERNANCE_CHANGE 确认并记录审计。"
+        "变更将影响群内发言和成员列表可见范围，并记录操作日志。"
 
 @Composable
-private fun GroupMemberActionDialog(
+internal fun GroupMemberActionDialog(
     member: GroupMember,
     owner: Boolean,
     onDismiss: () -> Unit,
     onAction: (String) -> Unit,
+    status: GroupManagementState,
+    onRetry: () -> Unit,
+    now: Instant = Instant.now(),
 ) {
+    val mute = groupMuteState(member.mutedUntil, now)
     var pending by remember { mutableStateOf<String?>(null) }
     if (pending != null) {
         val action = pending!!
+        val actionCurrent = when (action) {
+            "UNMUTE" -> mute == GroupMuteState.ACTIVE
+            "MUTE" -> mute in setOf(GroupMuteState.NONE, GroupMuteState.EXPIRED)
+            else -> true
+        }
         AlertDialog(
-            onDismissRequest = { pending = null },
+            onDismissRequest = { if (!status.writing) pending = null },
             title = { Text(groupMemberActionLabel(action)) },
-            text = { Text(groupMemberActionDescription(member.displayName, action)) },
+            text = { Column {
+                Text(groupMemberActionDescription(member.displayName, action))
+                if (!actionCurrent) Text("禁言状态已经变化，请返回重新选择。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                GroupManagementFeedback(status, onRetry)
+            } },
             confirmButton = {
-                Button({ onAction(action) }, colors = if (action in setOf("REMOVE", "TRANSFER"))
+                Button({ onAction(action) }, enabled = status.ready && actionCurrent, colors = if (action in setOf("REMOVE", "TRANSFER"))
                     ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                     else ButtonDefaults.buttonColors()) { Text("确认") }
             },
-            dismissButton = { TextButton({ pending = null }) { Text("返回") } },
+            dismissButton = { TextButton({ pending = null }, enabled = !status.writing) { Text("返回") } },
         )
         return
     }
@@ -454,8 +155,9 @@ private fun GroupMemberActionDialog(
                 if (owner && member.role == "MEMBER") TextButton({ pending = "PROMOTE" }) { Text("设为管理员") }
                 if (owner && member.role == "ADMIN") TextButton({ pending = "DEMOTE" }) { Text("取消管理员") }
                 if (owner) TextButton({ pending = "TRANSFER" }) { Text("转让群主") }
-                TextButton({ pending = if (member.mutedUntil == null) "MUTE" else "UNMUTE" }) {
-                    Text(if (member.mutedUntil == null) "禁言 24 小时" else "解除禁言")
+                if (mute == GroupMuteState.UNKNOWN) TextButton(onRetry, enabled = status.ready) { Text("刷新核对禁言状态") }
+                else TextButton({ pending = if (mute == GroupMuteState.ACTIVE) "UNMUTE" else "MUTE" }) {
+                    Text(if (mute == GroupMuteState.ACTIVE) "解除禁言" else "禁言 24 小时")
                 }
                 TextButton({ pending = "REMOVE" }, colors = ButtonDefaults.textButtonColors(
                     contentColor = MaterialTheme.colorScheme.error)) { Text("移出群聊") }
@@ -467,7 +169,7 @@ private fun GroupMemberActionDialog(
 }
 
 internal fun canManageGroupMember(actorRole: String?, targetRole: String, isSelf: Boolean): Boolean =
-    !isSelf && targetRole != "OWNER" && (actorRole == "OWNER" || actorRole == "ADMIN" && targetRole == "MEMBER")
+    canManageMember(actorRole, targetRole, isSelf)
 
 internal fun groupMemberFilters(): List<Pair<String, String>> = listOf(
     "ALL" to "全部", "MANAGERS" to "管理者", "MUTED" to "已禁言",
@@ -477,13 +179,14 @@ internal fun filterGroupMembers(
     members: List<GroupMember>,
     query: String,
     filter: String,
+    now: Instant = Instant.now(),
 ): List<GroupMember> {
     val keyword = query.trim()
     return members.filter { member ->
         (keyword.isEmpty() || member.displayName.contains(keyword, true) || member.username.contains(keyword, true)) &&
             when (filter) {
                 "MANAGERS" -> member.role in setOf("OWNER", "ADMIN")
-                "MUTED" -> member.mutedUntil != null
+                "MUTED" -> groupMuteState(member.mutedUntil, now) == GroupMuteState.ACTIVE
                 else -> true
             }
     }.sortedWith(groupMemberComparator())
@@ -507,10 +210,10 @@ internal fun groupRoleSortOrder(role: String): Int = when (role) {
     else -> 3
 }
 
-internal fun groupMemberFilterCounts(members: List<GroupMember>): Map<String, Int> = mapOf(
+internal fun groupMemberFilterCounts(members: List<GroupMember>, now: Instant = Instant.now()): Map<String, Int> = mapOf(
     "ALL" to members.size,
     "MANAGERS" to members.count { it.role in setOf("OWNER", "ADMIN") },
-    "MUTED" to members.count { it.mutedUntil != null },
+    "MUTED" to members.count { groupMuteState(it.mutedUntil, now) == GroupMuteState.ACTIVE },
 )
 
 internal fun groupMuteStatusLabel(
@@ -519,7 +222,7 @@ internal fun groupMuteStatusLabel(
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String? {
     if (mutedUntil == null) return null
-    val end = runCatching { Instant.parse(mutedUntil) }.getOrNull() ?: return "已禁言"
+    val end = runCatching { Instant.parse(mutedUntil) }.getOrNull() ?: return "禁言状态待核对"
     if (!end.isAfter(now)) return "禁言已到期"
     return "禁言至 " + DateTimeFormatter.ofPattern("M月d日 HH:mm").format(end.atZone(zoneId))
 }
@@ -548,24 +251,25 @@ internal fun groupMemberActionLabel(action: String): String = when (action) {
 internal fun groupMemberActionDescription(name: String, action: String): String = when (action) {
     "TRANSFER" -> "群主将转让给“$name”，你将变为管理员。该操作会写入审计。"
     "REMOVE" -> "“$name”将失去群消息和群会话文件访问权限。"
-    "MUTE" -> "“$name”将在未来 24 小时内不能发送群消息。服务端使用明确确认词处理。"
+    "MUTE" -> "“$name”将在未来 24 小时内不能发送群消息，操作会记录日志。"
     "UNMUTE" -> "“$name”将恢复发送群消息的能力。"
     else -> "将对“$name”执行此角色变更，服务端会重新校验群主或管理员权限。"
 }
 
 @Composable
-private fun PublishAnnouncementDialog(onDismiss: () -> Unit, onPublish: (String) -> Unit) {
+internal fun PublishAnnouncementDialog(onDismiss: () -> Unit, onPublish: (String) -> Unit,
+    status: GroupManagementState, onRetry: () -> Unit) {
     var content by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
     if (confirm) {
         AlertDialog(
-            onDismissRequest = { confirm = false },
+            onDismissRequest = { if (!status.writing) confirm = false },
             title = { Text("确认发布群公告？") },
-            text = { Text("公告将通知群成员并需要成员明确确认收到。发布记录会被审计。") },
+            text = { Column { Text("公告将通知群成员并需要成员明确确认收到。发布记录会被审计。"); GroupManagementFeedback(status, onRetry) } },
             confirmButton = {
-                Button({ onPublish(content.trim()) }) { Text("确认发布") }
+                Button({ onPublish(content.trim()) }, enabled = status.ready) { Text("确认发布") }
             },
-            dismissButton = { TextButton({ confirm = false }) { Text("返回修改") } },
+            dismissButton = { TextButton({ confirm = false }, enabled = !status.writing) { Text("返回修改") } },
         )
         return
     }
@@ -587,36 +291,39 @@ private fun PublishAnnouncementDialog(onDismiss: () -> Unit, onPublish: (String)
 }
 
 @Composable
-private fun EditGroupProfileDialog(
+internal fun EditGroupProfileDialog(
     groupName: String,
     description: String,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
+    status: GroupManagementState,
+    onRetry: () -> Unit,
 ) {
     var name by remember { mutableStateOf(groupName) }
     var detail by remember { mutableStateOf(description) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!status.writing) onDismiss() },
         title = { Text("编辑群资料") },
         text = {
             Column {
                 OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(),
-                    label = { Text("群名称") }, singleLine = true)
+                    label = { Text("群名称") }, singleLine = true, enabled = !status.writing)
                 OutlinedTextField(detail, { detail = it.take(500) }, Modifier.fillMaxWidth().padding(top = 10.dp),
                     label = { Text("群简介") }, minLines = 3, maxLines = 6,
-                    supportingText = { Text("${detail.length}/500") })
+                    supportingText = { Text("${detail.length}/500") }, enabled = !status.writing)
+                GroupManagementFeedback(status, onRetry)
             }
         },
         confirmButton = {
-            Button({ onSave(name, detail) }, enabled = name.isNotBlank() &&
+            Button({ onSave(name, detail) }, enabled = status.ready && name.isNotBlank() &&
                 (name.trim() != groupName || detail.trim() != description)) { Text("保存") }
         },
-        dismissButton = { TextButton(onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onDismiss, enabled = !status.writing) { Text("取消") } },
     )
 }
 
 @Composable
-private fun InviteGroupMembersDialog(
+internal fun InviteGroupMembersDialog(
     groupName: String,
     directory: List<DirectoryMember>,
     departments: List<OrganizationDepartment>,
@@ -625,6 +332,10 @@ private fun InviteGroupMembersDialog(
     onSelectDepartment: (String?) -> Unit,
     onDismiss: () -> Unit,
     onInvite: (List<String>) -> Unit,
+    status: GroupManagementState,
+    onRetry: () -> Unit,
+    candidatesError: String?,
+    onRetryCandidates: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(emptyMap<String, DirectoryMember>()) }
@@ -633,13 +344,18 @@ private fun InviteGroupMembersDialog(
     val selectionSummary = remember(selected) { groupCandidateSelectionSummary(selected.values) }
     if (confirm) {
         AlertDialog(
-            onDismissRequest = { confirm = false },
+            onDismissRequest = { if (!status.writing) confirm = false },
             title = { Text("确认邀请成员？") },
-            text = { Text(groupCandidateConfirmationText(groupName, selected.values, inviting = true)) },
+            text = { Column {
+                GroupManagementFeedback(status, onRetry)
+                CandidateReadFeedback(loading, candidatesError, onRetryCandidates)
+                CandidateRoster(groupCandidateConfirmationText(groupName, selected.values, inviting = true),
+                    selectionSummary.members)
+            } },
             confirmButton = {
-                Button({ onInvite(selected.keys.toList()) }) { Text("确认邀请") }
+                Button({ onInvite(selected.keys.toList()) }, enabled = status.ready && !loading && candidatesError == null) { Text("确认邀请") }
             },
-            dismissButton = { TextButton({ confirm = false }) { Text("返回修改") } },
+            dismissButton = { TextButton({ confirm = false }, enabled = !status.writing) { Text("返回修改") } },
         )
         return
     }
@@ -657,7 +373,7 @@ private fun InviteGroupMembersDialog(
                     onRemove = { selected = selected - it },
                     onClear = { selected = emptyMap() },
                 )
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                CandidateReadFeedback(loading, candidatesError, onRetryCandidates)
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
                     items(visible, key = { it.id }) { member ->
                         ListItem(
@@ -672,19 +388,19 @@ private fun InviteGroupMembersDialog(
                             },
                         )
                     }
-                    if (visible.isEmpty()) item { Text("没有可邀请的在职同事", Modifier.padding(16.dp)) }
+                    if (visible.isEmpty() && !loading && candidatesError == null) item { Text("没有可邀请的在职同事", Modifier.padding(16.dp)) }
                 }
             }
         },
         confirmButton = {
-            Button({ confirm = true }, enabled = selected.isNotEmpty()) { Text("下一步") }
+            Button({ confirm = true }, enabled = status.ready && !loading && candidatesError == null && selected.isNotEmpty()) { Text("下一步") }
         },
         dismissButton = { TextButton(onDismiss) { Text("取消") } },
     )
 }
 
 @Composable
-private fun GroupCandidateSelectionPanel(
+internal fun GroupCandidateSelectionPanel(
     summary: GroupCandidateSelectionSummary,
     onRemove: (String) -> Unit,
     onClear: () -> Unit,
@@ -696,11 +412,10 @@ private fun GroupCandidateSelectionPanel(
             if (summary.total > 0) TextButton(onClear) { Text("清空") }
         }
         if (summary.total > 0) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            androidx.compose.foundation.lazy.LazyRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                summary.members.forEach { member ->
+                items(summary.members, key = { it.id }) { member ->
                     InputChip(
                         selected = true,
                         onClick = { onRemove(member.id) },
@@ -714,7 +429,7 @@ private fun GroupCandidateSelectionPanel(
 }
 
 @Composable
-private fun DepartmentCandidateFilter(
+internal fun DepartmentCandidateFilter(
     departments: List<OrganizationDepartment>,
     selectedId: String?,
     onSelect: (String?) -> Unit,
@@ -782,12 +497,13 @@ internal fun groupCollaborationSummary(
     members: List<GroupMember>,
     muteAll: Boolean,
     visibility: String?,
+    now: Instant = Instant.now(),
 ): GroupCollaborationSummary = GroupCollaborationSummary(
     roleLabel = groupRoleLabel(role),
     memberCount = reportedMemberCount.coerceAtLeast(members.size).coerceAtLeast(0),
     visibleMembers = members.size,
     managers = members.count { it.role in setOf("OWNER", "ADMIN") },
-    mutedMembers = members.count { it.mutedUntil != null },
+    mutedMembers = members.count { groupMuteState(it.mutedUntil, now) == GroupMuteState.ACTIVE },
     governanceLabel = listOf(
         if (muteAll) "全员禁言" else "正常发言",
         memberVisibilityLabel(visibility),

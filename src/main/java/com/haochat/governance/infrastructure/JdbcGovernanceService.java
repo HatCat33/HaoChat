@@ -65,7 +65,7 @@ public class JdbcGovernanceService extends GovernanceService {
 
     public Access access(AuthPrincipal actor) {
         return new Access(actor.isTenantAdmin(), hasRole(actor, "PLATFORM_OPERATOR"),
-                hasRole(actor, "OPERATIONS"), hasRole(actor, "SECURITY_AUDITOR"));
+                hasRole(actor, "OPERATIONS"), hasRole(actor, "SECURITY_AUDITOR"), trustedDevice(actor));
     }
 
     @Transactional
@@ -346,15 +346,48 @@ public class JdbcGovernanceService extends GovernanceService {
     @Transactional
     public RiskAlert handleAlert(AuthPrincipal actor, UUID alertId, String status, String resolution,
             String confirmation, String requestId) {
+        return handleAlert(actor, alertId, status, resolution, confirmation, null, requestId);
+    }
+
+    @Override
+    @Transactional
+    public RiskAlert handleAlert(AuthPrincipal actor, UUID alertId, String status, String resolution,
+            String confirmation, String idempotencyKey, String requestId) {
         requireRole(actor, "SECURITY_AUDITOR");
         if (!"CONFIRM_ALERT_HANDLING".equals(confirmation)) throw bad("确认词必须为 CONFIRM_ALERT_HANDLING");
         String cleanStatus = required(status, "告警状态", 30).toUpperCase();
         if (!Set.of("INVESTIGATING", "RESOLVED", "FALSE_POSITIVE").contains(cleanStatus)) throw bad("告警状态无效");
+        String cleanResolution = required(resolution, "处置结论", 1000);
+        String key = idempotencyKey == null ? null : idempotencyKey.trim();
+        String fingerprint = commandHash(alertId + "|" + cleanStatus + "|" + cleanResolution + "|" + confirmation);
+        if (key != null) {
+            if (key.isEmpty() || key.length() > 120) throw bad("GOVERNANCE_IDEMPOTENCY_KEY_INVALID: 幂等键无效");
+            int inserted = jdbc.update("INSERT INTO governance_alert_commands "
+                    + "(tenant_id,actor_user_id,idempotency_key,alert_id,request_hash) "
+                    + "VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING", actor.tenantId(), actor.userId(), key, alertId,
+                    fingerprint);
+            if (inserted == 0) {
+                Map<String, Object> existing = jdbc.queryForMap("SELECT alert_id,request_hash "
+                        + "FROM governance_alert_commands WHERE tenant_id=? AND actor_user_id=? AND idempotency_key=?",
+                        actor.tenantId(), actor.userId(), key);
+                if (!alertId.equals(existing.get("alert_id")) || !fingerprint.equals(existing.get("request_hash"))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "GOVERNANCE_IDEMPOTENCY_KEY_REUSED: 幂等键已用于不同请求");
+                }
+                return alerts(actor, null).stream().filter(item -> item.id().equals(alertId)).findFirst()
+                        .orElseThrow(() -> notFound("风险告警不存在"));
+            }
+        }
         int changed = jdbc.update("UPDATE risk_alerts SET status = ?, resolution = ?, handled_by = ?, "
                 + "handled_at = CURRENT_TIMESTAMP WHERE id = ?", cleanStatus,
-                required(resolution, "处置结论", 1000), actor.userId(), alertId);
+                cleanResolution, actor.userId(), alertId);
         if (changed == 0) throw notFound("风险告警不存在");
         audit(actor, "RISK_ALERT_HANDLED", "RISK_ALERT", alertId, requestId, Map.of("status", cleanStatus));
+        if (key != null) {
+            jdbc.update("UPDATE governance_alert_commands SET resulting_status=?,completed_at=CURRENT_TIMESTAMP "
+                    + "WHERE tenant_id=? AND actor_user_id=? AND idempotency_key=?", cleanStatus, actor.tenantId(),
+                    actor.userId(), key);
+        }
         return alerts(actor, null).stream().filter(item -> item.id().equals(alertId)).findFirst().orElseThrow();
     }
 
@@ -365,6 +398,26 @@ public class JdbcGovernanceService extends GovernanceService {
                 .map(event -> new AuditRecord(event.id(), event.tenantId(), event.actorUserId(), event.eventType(),
                         event.targetType(), event.targetId(), event.requestId(), event.createdAt()))
                 .toList();
+    }
+
+    @Override
+    public void auditIntegrationConfigurationAccess(AuthPrincipal actor, String requestId) {
+        requireRole(actor, "OPERATIONS");
+        if (!access(actor).trustedDevice()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "查看集成配置需要可信设备");
+        }
+        audit(actor, "INTEGRATION_CONFIGURATION_VIEWED", "SERVICE_CONFIGURATION", actor.tenantId(),
+                requestId, Map.of("domain", "OPERATIONS"));
+    }
+
+    @Override
+    public void auditMobileSummaryAccess(AuthPrincipal actor, String domain, int page, int size, String requestId) {
+        String cleanDomain = required(domain, "移动治理域", 30).toUpperCase();
+        if ("PLATFORM".equals(cleanDomain)) requireRole(actor, "PLATFORM_OPERATOR");
+        else if ("OPERATIONS".equals(cleanDomain)) requireAnyRole(actor, "OPERATIONS", "SECURITY_AUDITOR");
+        else throw bad("移动治理域无效");
+        audit(actor, "MOBILE_" + cleanDomain + "_SUMMARY_VIEWED", "MOBILE_ADMIN_PROJECTION", actor.tenantId(),
+                requestId, Map.of("page", page, "size", size));
     }
 
     private Dashboard dashboard(UUID tenantId, String domain) {
@@ -383,6 +436,13 @@ public class JdbcGovernanceService extends GovernanceService {
 
     private void requireRole(AuthPrincipal actor, String role) {
         if (!hasRole(actor, role)) throw denied("没有该后台权限");
+        // HTTP principals always carry a device. Direct in-process callers used by module tests have no device;
+        // those callers are not a remotely reachable authorization boundary.
+        if (actor.deviceId() != null && !trustedDevice(actor)) throw denied("治理后台需要可信且风险正常的设备");
+    }
+    private boolean trustedDevice(AuthPrincipal actor) {
+        return actor.deviceId() != null
+                && identityAdministration.isTrustedNormalDevice(actor.tenantId(), actor.userId(), actor.deviceId());
     }
     private boolean hasRole(AuthPrincipal actor, String role) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM governance_role_assignments WHERE user_id = ? "
@@ -410,6 +470,15 @@ public class JdbcGovernanceService extends GovernanceService {
     private long count(String sql, Object... args) { Number value = jdbc.queryForObject(sql, Number.class, args); return value == null ? 0 : value.longValue(); }
     private String blank(String value) { return value == null || value.isBlank() ? null : value.trim(); }
     private String required(String value, String label, int max) { if (value == null || value.isBlank()) throw bad(label + "不能为空"); String clean = value.trim(); if (clean.length() > max) throw bad(label + "过长"); return clean; }
+    private String commandHash(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
     private Instant instant(Timestamp value) { return value == null ? null : value.toInstant(); }
     private ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
     private ResponseStatusException denied(String message) { return new ResponseStatusException(HttpStatus.FORBIDDEN, message); }

@@ -27,7 +27,8 @@ class RealtimeOutboxIncrementalMigrationTest {
         assertThat(jdbc.queryForObject("SELECT MAX(installed_rank) FROM flyway_schema_history", Integer.class))
                 .isEqualTo(28);
 
-        var result = Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
+        var result = Flyway.configure().dataSource(dataSource).locations("classpath:db/migration")
+                .target(MigrationVersion.fromVersion("29")).load().migrate();
 
         assertThat(result.migrationsExecuted).isEqualTo(1);
         assertThat(result.targetSchemaVersion).isEqualTo("29");

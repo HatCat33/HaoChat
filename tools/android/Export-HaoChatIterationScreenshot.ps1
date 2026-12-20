@@ -17,6 +17,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Resolve-HaoChatAndroidSdk.ps1')
+. (Join-Path $PSScriptRoot 'Assert-HaoChatScreenshot.ps1')
 
 if ($BatchId -match '[\\/:*?"<>|]' -or $BatchId.Contains('..')) {
     throw 'BatchId may not contain path separators, reserved filename characters, or ..'
@@ -90,12 +91,12 @@ foreach ($character in [System.IO.Path]::GetInvalidFileNameChars()) {
 if ([string]::IsNullOrWhiteSpace($safePageName)) { $safePageName = '未命名页面' }
 
 $batchDirectory = Join-Path (Join-Path (Join-Path $DemandRoot '图片') '迭代截图') $BatchId
-New-Item -ItemType Directory -Path $batchDirectory -Force | Out-Null
 $capturedAt = Get-Date
 $timestamp = $capturedAt.ToString('yyyyMMdd-HHmmss')
 $fileName = "$timestamp-$safePageName.png"
 $outputPath = Join-Path $batchDirectory $fileName
-$remotePath = "/sdcard/haochat-iteration-$timestamp.png"
+if (Test-Path -LiteralPath $outputPath) { throw 'A screenshot with this timestamp and name already exists.' }
+$remotePath = "/sdcard/haochat-iteration-$timestamp-$([guid]::NewGuid().ToString('N')).png"
 $transferDirectory = 'F:\HaoChat-LocalData\android-screenshot-transfer'
 New-Item -ItemType Directory -Path $transferDirectory -Force | Out-Null
 $transferPath = Join-Path $transferDirectory "$timestamp-$([guid]::NewGuid().ToString('N')).png"
@@ -105,22 +106,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Android screencap failed.' }
     & $adb -s $Serial pull $remotePath $transferPath | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Unable to copy the screenshot from the Android device.' }
-    Move-Item -LiteralPath $transferPath -Destination $outputPath -Force
+    Assert-HaoChatScreenshot -Path $transferPath
+    New-Item -ItemType Directory -Path $batchDirectory -Force | Out-Null
+    Move-Item -LiteralPath $transferPath -Destination $outputPath -ErrorAction Stop
 } finally {
     & $adb -s $Serial shell rm -f $remotePath | Out-Null
     if (Test-Path -LiteralPath $transferPath -PathType Leaf) {
         Remove-Item -LiteralPath $transferPath -Force
     }
-}
-
-if (-not (Test-Path -LiteralPath $outputPath -PathType Leaf) -or (Get-Item -LiteralPath $outputPath).Length -lt 8) {
-    throw 'The screenshot file is missing or empty.'
-}
-$signature = [System.IO.File]::ReadAllBytes($outputPath)[0..7]
-$expectedSignature = [byte[]](137, 80, 78, 71, 13, 10, 26, 10)
-if ((Compare-Object $signature $expectedSignature).Count -ne 0) {
-    Remove-Item -LiteralPath $outputPath -Force
-    throw 'The captured file is not a valid PNG screenshot.'
 }
 
 $manifestPath = Join-Path $batchDirectory 'screenshots.csv'

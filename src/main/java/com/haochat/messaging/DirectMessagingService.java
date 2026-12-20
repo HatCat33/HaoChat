@@ -24,11 +24,13 @@ public abstract class DirectMessagingService {
 
     public abstract List<Message> messages(AuthPrincipal actor, UUID conversationId, long afterSequence, int limit);
 
+    public abstract List<Message> messageContext(AuthPrincipal actor, UUID conversationId, UUID messageId);
+
     public abstract Message send(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, String content,
                 String requestId);
 
     public abstract Message send(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, String content,
-                UUID replyToMessageId, boolean important, String requestId);
+                UUID replyToMessageId, boolean important, String deliveryReason, String requestId);
 
     public abstract Message edit(AuthPrincipal actor, UUID conversationId, UUID messageId, String content, String requestId);
 
@@ -43,9 +45,17 @@ public abstract class DirectMessagingService {
 
     public abstract Confirmation importantConfirmation(AuthPrincipal actor, UUID conversationId, UUID messageId);
 
-    public abstract List<Favorite> favorites(AuthPrincipal actor, int limit);
+    public List<Favorite> favorites(AuthPrincipal actor, int limit) {
+        return favorites(actor, limit, null);
+    }
 
-    public abstract List<SearchHit> search(AuthPrincipal actor, String query, int limit);
+    public abstract List<Favorite> favorites(AuthPrincipal actor, int limit, UUID conversationId);
+
+    public List<SearchHit> search(AuthPrincipal actor, String query, int limit) {
+        return search(actor, query, limit, null);
+    }
+
+    public abstract List<SearchHit> search(AuthPrincipal actor, String query, int limit, UUID conversationId);
 
     public abstract int redactExpired(UUID tenantId, Instant cutoff);
 
@@ -57,16 +67,26 @@ public abstract class DirectMessagingService {
     public abstract Message sendFile(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, UUID fileId,
                 String requestId);
 
+    public abstract Message sendVoice(AuthPrincipal actor, UUID conversationId, UUID clientMessageId, UUID fileId,
+                int durationSeconds, String requestId);
+
+    public abstract VoiceHeardReceipt markVoiceHeard(AuthPrincipal actor, UUID conversationId, UUID messageId,
+                String requestId);
+
     public abstract ReadReceipt markRead(AuthPrincipal actor, UUID conversationId, long sequence, String requestId);
 
     public record Conversation(UUID id, UUID peerUserId, String peerDisplayName, long lastSequence,
                 long lastReadSequence, long unreadCount, String latestContent, java.time.Instant latestCreatedAt,
-                boolean pinned, boolean muted, String draft) { }
+                boolean pinned, boolean muted, String draft, String peerMemberType,
+                String peerExternalOrganization, boolean peerBlocked) { }
 
     public record Message(UUID id, UUID conversationId, UUID senderUserId, UUID clientMessageId, long sequence,
-                String messageType, UUID fileId, UUID replyToMessageId, boolean important,
+                String messageType, UUID fileId, Integer voiceDurationSeconds, boolean heardByMe,
+                UUID replyToMessageId, boolean important,
                 java.time.Instant editedAt, java.time.Instant recalledAt, String content,
                 java.time.Instant createdAt) { }
+
+    public record VoiceHeardReceipt(UUID messageId, UUID userId, Instant heardAt) { }
 
     public record ReadReceipt(UUID conversationId, UUID userId, long sequence) { }
 

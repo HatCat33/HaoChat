@@ -15,6 +15,37 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 
 class CursorSyncEngineTest {
+    @Test fun `missing revision removes stale text without changing watermark`() {
+        val engine = CursorSyncEngine<String>()
+        engine.merge(listOf(SequencedItem(42, "old")))
+        engine.remove(42)
+        assertEquals(42L, engine.state.cursor)
+        assertTrue(engine.state.items.isEmpty())
+    }
+
+    @Test fun `receipt ahead of server page cannot suppress missing messages`() = runBlocking {
+        val engine = CursorSyncEngine<String>()
+        engine.merge(listOf(SequencedItem(100, "before")))
+        engine.deliver(listOf(SequencedItem(102, "my receipt")))
+        assertEquals(100L, engine.state.cursor)
+        val result = engine.compensate(pageSize = 1) { cursor, _ -> when (cursor) {
+            100L -> listOf(SequencedItem(101, "other sender"))
+            101L -> listOf(SequencedItem(102, "confirmed"))
+            else -> emptyList()
+        } }
+        assertEquals(3, result.pagesFetched)
+        engine.deliver(listOf(SequencedItem(100, "recalled")))
+        assertEquals(102L, engine.state.cursor)
+        assertEquals(listOf("recalled", "other sender", "confirmed"), engine.state.items.map { it.value })
+    }
+
+    @Test fun `retention gap advances only to authoritative page end`() {
+        val engine = CursorSyncEngine<Int>()
+        engine.deliver(listOf(SequencedItem(140, 140)))
+        engine.merge(listOf(SequencedItem(95, 95), SequencedItem(100, 100)))
+        assertEquals(100L, engine.state.cursor)
+    }
+
     @Test
     fun `orders deduplicates and advances cursor`() {
         val engine = CursorSyncEngine<String>()

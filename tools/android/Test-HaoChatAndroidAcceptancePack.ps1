@@ -17,16 +17,9 @@ if (-not (Test-Path $sessionPath) -or -not (Test-Path $reportsPath -PathType Con
     exit 2
 }
 
-$session = Get-Content -Raw $sessionPath
-$ids = @(
-    [regex]::Matches($session, 'HC-[A-Z0-9]+(?:-[A-Z0-9]+)*-UX\d+(?:-UX\d+)?') |
-        ForEach-Object Value |
-        Sort-Object -Unique |
-        Where-Object {
-            (Test-Path -LiteralPath (Join-Path $repositoryRoot "docs\acceptance\$_.md")) -or
-            (Test-Path -LiteralPath (Join-Path $repositoryRoot "docs\handoffs\$_-development.md"))
-        }
-)
+. (Join-Path $PSScriptRoot 'Resolve-HaoChatDeliveryIds.ps1')
+$session = Get-Content -Raw -Encoding utf8 -LiteralPath $sessionPath
+$ids = @(Resolve-HaoChatDeliveryIds -Session $session -RepositoryRoot $repositoryRoot)
 $violations = @()
 if ($ids.Count -eq 0) {
     $violations += [pscustomobject]@{ Id = ''; Code = 'SESSION_DELIVERY_ID_MISSING'; Detail = $sessionPath }
@@ -59,12 +52,21 @@ $rows = foreach ($id in $ids) {
     [pscustomobject]@{ Id = $id; AcceptanceExists = $acceptanceExists; HandoffExists = $handoffExists; SessionIndexed = $indexed }
 }
 
-$reports = Get-ChildItem -LiteralPath $reportsPath -File | Sort-Object LastWriteTime -Descending | ForEach-Object {
-    $content = Get-Content -Raw $_.FullName
-    $conclusion = if ($content -match '(?im)^.*结论.*PASS') { 'PASS' } elseif ($content -match '(?im)^.*结论.*FAIL') { 'FAIL' } elseif ($content -match '(?im)^.*结论.*BLOCKED') { 'BLOCKED' } else { 'UNKNOWN' }
-    [pscustomobject]@{ Name = $_.Name; LastWriteTime = $_.LastWriteTime.ToString('o'); Conclusion = $conclusion }
-}
-$pendingIds = @($ids | Where-Object { $id = $_; -not @($reports | Where-Object Name -like "$id-*").Count })
+$reports = @(foreach ($file in Get-ChildItem -LiteralPath $reportsPath -File | Sort-Object LastWriteTime -Descending) {
+    $reportId = Resolve-HaoChatReportId -FileName $file.Name
+    if (-not $reportId) { continue }
+    $content = [string](Get-Content -Raw -Encoding utf8 -LiteralPath $file.FullName)
+    [pscustomobject]@{
+        Name = $file.Name
+        LastWriteTime = $file.LastWriteTime.ToString('o')
+        Conclusion = Resolve-HaoChatConclusion -Content $content
+        Id = $reportId
+    }
+})
+$pendingIds = @(foreach ($id in $ids) {
+    $lastReport = $reports | Where-Object Id -eq $id | Select-Object -First 1
+    if (-not $lastReport -or $lastReport.Conclusion -eq 'UNKNOWN') { $id }
+})
 $rows | Export-Csv (Join-Path $EvidenceDirectory 'batches.csv') -NoTypeInformation -Encoding utf8
 $reports | Export-Csv (Join-Path $EvidenceDirectory 'reports.csv') -NoTypeInformation -Encoding utf8
 $violations | Export-Csv (Join-Path $EvidenceDirectory 'violations.csv') -NoTypeInformation -Encoding utf8

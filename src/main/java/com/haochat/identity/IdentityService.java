@@ -40,6 +40,11 @@ public abstract class IdentityService {
     public abstract LifecycleUser changeLifecycle(AuthPrincipal actor, UUID userId, String action, String reason,
                 String confirmation, String requestId);
 
+    public LifecycleUser changeLifecycle(AuthPrincipal actor, UUID userId, String action, String reason,
+                String confirmation, String idempotencyKey, String requestId) {
+        return changeLifecycle(actor, userId, action, reason, confirmation, requestId);
+    }
+
     public abstract HandoffResult requestHandoff(AuthPrincipal actor, UUID departingUserId, UUID recipientUserId,
                 String reason, String confirmation, String requestId);
 
@@ -58,6 +63,33 @@ public abstract class IdentityService {
                 DeviceDescriptor requestedDevice, String requestId);
 
     public abstract LoginResult verifyDeviceChallenge(UUID challengeId, String code, String requestId);
+
+    public abstract PublicLoginPolicy loginPolicy(String tenantCode);
+
+    public abstract VerificationChallengeResult requestVerificationLogin(String tenantCode, String destination,
+                String channel, String requestId);
+
+    public abstract LoginResult verifyVerificationLogin(UUID challengeId, String code,
+                DeviceDescriptor requestedDevice, String requestId);
+
+    public abstract LoginPolicy loginPolicy(AuthPrincipal actor);
+
+    public abstract LoginPolicy updateLoginPolicy(AuthPrincipal actor, boolean passwordEnabled,
+                boolean emailCodeEnabled, boolean phoneCodeEnabled, boolean invitationRegistrationEnabled,
+                boolean openRegistrationEnabled, String requestId);
+
+    public abstract InvitationResult createInvitation(AuthPrincipal actor, String username, String displayName,
+                String email, String phone, int expiresInHours, int maxUses, String requestId);
+
+    public abstract List<InvitationResult> invitations(AuthPrincipal actor);
+
+    public abstract void revokeInvitation(AuthPrincipal actor, UUID invitationId, String confirmation,
+                String requestId);
+
+    public abstract InvitationRegistrationResult inspectInvitation(String token);
+
+    public abstract LoginResult acceptInvitation(String token, String username, String displayName, String password,
+                String email, String phone, DeviceDescriptor requestedDevice, String requestId);
 
     public record BootstrapResult(UUID tenantId, UUID userId) {
         }
@@ -95,6 +127,23 @@ public abstract class IdentityService {
 
     public record ChallengeResult(UUID challengeId, Instant expiresAt, boolean delivered, String channelHint,
                 String reviewCode) { }
+
+    public record VerificationChallengeResult(UUID challengeId, Instant expiresAt, boolean delivered,
+                String channel, String channelHint, String reviewCode) { }
+
+    public record PublicLoginPolicy(String tenantCode, String tenantName, boolean passwordEnabled,
+                boolean emailCodeEnabled, boolean phoneCodeEnabled, boolean invitationRegistrationEnabled,
+                boolean openRegistrationEnabled) { }
+
+    public record LoginPolicy(boolean passwordEnabled, boolean emailCodeEnabled, boolean phoneCodeEnabled,
+                boolean invitationRegistrationEnabled, boolean openRegistrationEnabled, Instant updatedAt) { }
+
+    public record InvitationResult(UUID id, String token, String username, String displayName, String email,
+                String phone, int maxUses, int usedCount, Instant expiresAt, Instant revokedAt, Instant createdAt) { }
+
+    public record InvitationRegistrationResult(UUID invitationId, String tenantCode, String tenantName,
+                String username, String displayName, String email, String phone, int remainingUses,
+                Instant expiresAt) { }
 
     public record LifecycleUser(UUID id, String username, String displayName, String status, String role,
                 Instant updatedAt) { }

@@ -99,8 +99,13 @@ class GovernanceFlowTest {
         GovernanceService.RiskAlert alert = service.alerts(users.security(), null).getFirst();
         assertThat(alert.occurrenceCount()).isEqualTo(firstCount);
         assertThat(alert.summary()).doesNotContain("password", "token", "正文");
+        String alertKey = "mobile-alert-command-1";
         assertThat(service.handleAlert(users.security(), alert.id(), "RESOLVED", "已完成账号隔离",
-                "CONFIRM_ALERT_HANDLING", "alert-resolved").status()).isEqualTo("RESOLVED");
+                "CONFIRM_ALERT_HANDLING", alertKey, "alert-resolved").status()).isEqualTo("RESOLVED");
+        assertThat(service.handleAlert(users.security(), alert.id(), "RESOLVED", "已完成账号隔离",
+                "CONFIRM_ALERT_HANDLING", alertKey, "alert-resolved-retry").status()).isEqualTo("RESOLVED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_events WHERE event_type='RISK_ALERT_HANDLED' "
+                + "AND target_id=?", Integer.class, alert.id().toString())).isEqualTo(1);
         assertThat(assertThrows(ResponseStatusException.class,
                 () -> service.handleAlert(users.operations(), alert.id(), "RESOLVED", "越权关闭",
                         "CONFIRM_ALERT_HANDLING", "wrong-role")).getStatusCode().value()).isEqualTo(403);

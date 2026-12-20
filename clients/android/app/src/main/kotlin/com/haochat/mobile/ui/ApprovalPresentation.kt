@@ -13,3 +13,6 @@ internal fun filterApprovalCandidates(
         .sortedBy { it.displayName }
         .toList()
 }
+
+internal fun selectedApprovalCandidate(visible: List<DirectoryMember>, id: String?): DirectoryMember? =
+    visible.singleOrNull { it.id == id && it.status == "ACTIVE" }

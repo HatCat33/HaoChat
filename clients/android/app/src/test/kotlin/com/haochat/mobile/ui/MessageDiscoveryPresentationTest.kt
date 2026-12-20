@@ -24,6 +24,7 @@ class MessageDiscoveryPresentationTest {
     fun `message text preserves recall and file semantics`() {
         assertEquals("进度", messageDiscoveryText(item()))
         assertEquals("消息已撤回", messageDiscoveryText(item(recalled = true)))
+        assertEquals("语音消息", messageDiscoveryText(item(content = "", type = "VOICE")))
         assertEquals("文件消息", messageDiscoveryText(item(content = "", type = "FILE")))
         assertEquals("无文本内容", messageDiscoveryText(item(content = "")))
     }
@@ -101,7 +102,7 @@ class MessageDiscoveryPresentationTest {
     @Test
     fun `discovery scope copy distinguishes enterprise search from current chat`() {
         assertEquals(
-            DiscoveryScopePresentation("企业消息查找", "检索当前账号有权查看的单聊、群聊与文件消息", false),
+            DiscoveryScopePresentation("企业消息查找", "检索当前账号有权查看的单聊、群聊、语音与文件消息", false),
             discoveryScopePresentation(null, null, null),
         )
         assertEquals(
@@ -117,5 +118,6 @@ class MessageDiscoveryPresentationTest {
         assertEquals("单聊消息，项目进度，点击回到原会话", label)
         assertEquals(false, label.contains("internal-message"))
         assertEquals("文件消息，文件消息，点击回到原会话", discoveryItemAccessibilityLabel(item(content = "", type = "FILE")))
+        assertEquals("语音消息，语音消息，点击回到原会话", discoveryItemAccessibilityLabel(item(content = "", type = "VOICE")))
     }
 }
